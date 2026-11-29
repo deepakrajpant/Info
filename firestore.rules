@@ -10,7 +10,7 @@ service cloud.firestore {
   function owner(uid){ return signedIn() && request.auth.uid == uid; }
   function activeAccount(){
    return signedIn()
-    && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.status == 'active';
+    && securityAccountOpen(get(/databases/$(database)/documents/users/$(request.auth.uid)).data);
   }
 function catalogPath(){
    return /databases/$(database)/documents/appConfig/mockTests;
@@ -47,7 +47,7 @@ function catalogPath(){
   }
   function paid(){
    let u = get(/databases/$(database)/documents/users/$(request.auth.uid)).data;
-   return signedIn() && u.status == 'active'
+   return signedIn() && securityAccountOpen(u)
     && u.premium != null && u.premium.expiry is timestamp
     && u.premium.expiry > request.time;
   }
@@ -251,7 +251,131 @@ match /leaderboard/{uid} {
    allow read, create: if admin();
    allow update, delete: if false;
   }
+  // The existing account checks also enforce temporary security restrictions.
+  function securityAccountOpen(u) {
+   let until = u.get('securityBlockUntil', null);
+   return u.status == 'active' && (until == null || (until is timestamp && until <= request.time))
+    && securityAutoAccessOpen(request.auth.uid,u);
+  }
+  function securityAutoAccessOpen(uid,u) {
+   let path = securityActivityPath(uid);
+   let reset = u.get('securityResetAt',timestamp.date(2000,1,1));
+   return !exists(path) || (securityAutoPeriodOver(get(path).data,'autoShortAt',reset,1)
+    && securityAutoPeriodOver(get(path).data,'autoLongAt',reset,24));
+  }
+  function securityAutoPeriodOver(activity,key,reset,hours) {
+   let at = activity.get(key,timestamp.date(2000,1,1));
+   return at <= reset || at + duration.value(hours,'h') <= request.time;
+  }
+  function securityActivityPath(uid) {
+   return /databases/$(database)/documents/securityActivity/$(uid);
+  }
+  function securityEventPath(uid, eventId) {
+   return /databases/$(database)/documents/securityActivity/$(uid)/events/$(eventId);
+  }
+  function securityCount(c, key) {
+   return c[key] is int && c[key] >= 0 && c[key] <= 80;
+  }
+  function securityReportValid(d) {
+   let c = d.counts;
+   let keys = ['login','logout','copy','paste','menu','imageSave','audioSave','shortcut','image','audio','rapid'];
+   return d.keys().hasOnly(['createdAt','eventDetails','counts','suspicious','severe','points','device','browser','captureSignals','autoTier'])
+    && d.createdAt == request.time && d.browser is string && d.browser.size() <= 300
+    && d.device is string && (d.device == '' || d.device.matches('^[0-9a-fA-F]{64}$'))
+    && d.eventDetails is string && d.eventDetails.size() >= 2 && d.eventDetails.size() <= 40000
+    && c is map && c.keys().hasAll(keys) && c.keys().hasOnly(keys)
+    && securityCount(c,'login') && securityCount(c,'logout') && securityCount(c,'copy')
+    && securityCount(c,'paste') && securityCount(c,'menu') && securityCount(c,'imageSave')
+    && securityCount(c,'audioSave') && securityCount(c,'shortcut') && securityCount(c,'image')
+    && securityCount(c,'audio') && securityCount(c,'rapid')
+    && c.login <= 1 && c.logout <= 1
+    && d.get('captureSignals',0) is int && d.get('captureSignals',0) >= 0 && d.get('captureSignals',0) <= c.imageSave
+    && d.get('autoTier',0) in [0,1,2,3]
+    && d.severe == c.copy+c.shortcut+c.rapid
+    && d.suspicious == d.severe+c.imageSave+c.audioSave+c.paste+c.menu
+    && d.points == 2*(d.severe+c.imageSave+c.audioSave)+6*c.rapid+c.paste+c.menu
+    && d.suspicious+c.login+c.logout+c.image+c.audio >= 1
+    && d.suspicious+c.login+c.logout+c.image+c.audio <= 80;
+  }
+  function securityPolicyData() {
+   let path = /databases/$(database)/documents/securitySettings/policy;
+   return exists(path) ? get(path).data : {};
+  }
+  function securityAutoFieldsUntouched(old,d) {
+   return d.get('hourKey',null) == old.get('hourKey',null)
+    && d.get('hourPoints',0) == old.get('hourPoints',0)
+    && d.get('hourStage',0) == old.get('hourStage',0)
+    && d.get('autoWarningAt',null) == old.get('autoWarningAt',null)
+    && d.get('autoShortAt',null) == old.get('autoShortAt',null)
+    && d.get('autoLongAt',null) == old.get('autoLongAt',null);
+  }
+  function securityHourlyValid(old,d,event) {
+   let policy = securityPolicyData();
+   let hour = d.hourKey;
+   let same = old.get('hourKey',null) == hour;
+   let priorStage = same ? old.get('hourStage',0) : 0;
+   let delta = event.points-2*event.get('captureSignals',0);
+   let points = (same ? old.get('hourPoints',0) : 0)+delta;
+   let warn = delta > 0 && points >= 3 && priorStage < 1 && policy.get('autoWarn',false) == true;
+   let short = delta > 0 && points >= 5 && points < 8 && priorStage < 2 && policy.get('autoBlock',false) == true;
+   let long = delta > 0 && points >= 8 && priorStage < 3 && policy.get('autoBlock',false) == true;
+   let stage = long ? 3 : short ? 2 : warn ? 1 : priorStage;
+   return hour is int
+    && hour * 3600000 <= request.time.toMillis() + 20700000
+    && (hour+1) * 3600000 > request.time.toMillis() + 20700000
+    && d.hourPoints == points && d.hourStage == stage
+    && event.get('autoTier',0) == (stage > priorStage ? stage : 0)
+    && d.get('autoWarningAt',null) == (warn ? request.time : old.get('autoWarningAt',null))
+    && d.get('autoShortAt',null) == (short ? request.time : old.get('autoShortAt',null))
+    && d.get('autoLongAt',null) == (long ? request.time : old.get('autoLongAt',null));
+  }
+  function securitySummaryValid(uid, old, d) {
+   let event = getAfter(securityEventPath(uid,d.lastEvent)).data;
+   let logout = event.counts.logout == 1;
+   return d.keys().hasOnly(['lastEvent','updatedAt','totalSuspicious','copyCount','riskAt','riskId','riskPoints','riskSevere','logoutAt',
+     'hourKey','hourPoints','hourStage','autoWarningAt','autoShortAt','autoLongAt'])
+    && d.lastEvent is string && d.lastEvent.size() == 20
+    && d.updatedAt == request.time && event.createdAt == request.time
+    && (old.get('updatedAt',timestamp.date(2000,1,1)) <= request.time-duration.value(30,'s')
+      || (logout && old.get('logoutAt',timestamp.date(2000,1,1)) <= request.time-duration.value(30,'s')))
+    && d.totalSuspicious == old.get('totalSuspicious',0)+event.suspicious
+    && d.copyCount == old.get('copyCount',0)+event.counts.copy
+    && d.get('logoutAt',null) == (logout ? request.time : old.get('logoutAt',null))
+    && (event.suspicious > 0
+      ? d.riskAt == request.time && d.riskId == d.lastEvent && d.riskPoints == event.points && d.riskSevere == event.severe
+      : d.get('riskAt',null) == old.get('riskAt',null) && d.get('riskId',null) == old.get('riskId',null)
+        && d.get('riskPoints',0) == old.get('riskPoints',0) && d.get('riskSevere',0) == old.get('riskSevere',0))
+    && (event.suspicious > 0 ? securityHourlyValid(old,d,event)
+      : event.get('autoTier',0) == 0 && securityAutoFieldsUntouched(old,d));
+  }
+  function securityEventLinked(uid, eventId) {
+   let latest = getAfter(securityActivityPath(uid)).data;
+   return latest.lastEvent == eventId && latest.updatedAt == request.time;
+  }
+  match /securitySettings/policy {
+   allow get: if signedIn();
+   allow create, update: if admin() && request.resource.data.keys().hasOnly(['autoWarn','autoBlock'])
+    && request.resource.data.autoWarn is bool && request.resource.data.autoBlock is bool;
+  }
+  match /securityActivity/{uid} {
+   allow get: if owner(uid) || admin();
+   allow list: if admin();
+   allow create: if owner(uid) && securitySummaryValid(uid,{},request.resource.data);
+   allow update: if owner(uid) && securitySummaryValid(uid,resource.data,request.resource.data);
+   match /events/{eventId} {
+    allow read: if admin();
+    allow create: if owner(uid) && eventId.size() == 20
+     && securityReportValid(request.resource.data) && securityEventLinked(uid,eventId);
+   }
+  }
+  match /users/{uid}/securityActions/{actionId} {
+   allow read: if admin();
+   allow create: if admin() && request.resource.data.createdAt == request.time
+    && request.resource.data.actor == request.auth.uid;
+  }
+
   match /serverAttempts/{id} { allow read, write: if false; }
   match /{document=**} { allow read, write: if false; }
  }
 }
+
