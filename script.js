@@ -10,7 +10,7 @@ import {
 } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-auth.js";
 import {
   getFirestore, doc, getDoc, setDoc, updateDoc,
-  collection, query, where, getDocs, addDoc, serverTimestamp, getDocFromServer, orderBy, limit, startAfter, runTransaction, deleteDoc, writeBatch, getCountFromServer
+  collection, query, where, getDocs, addDoc, serverTimestamp, getDocFromServer, orderBy, limit, startAfter, runTransaction, deleteDoc, writeBatch, getCountFromServer, onSnapshot, increment, getAggregateFromServer, sum, getDocsFromServer
 } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-firestore.js";
 
 
@@ -137,7 +137,7 @@ function visibleSet(idx) {
 }
 
 function canUseSet(idx) {
-  return !!state.user && (state.isAdmin || (state.profile?.status === "active" &&
+  return !!state.user && (state.isAdmin || (state.profile?.status === "active" && !securityIsBlocked(state.profile) &&
     (setMeta(idx).access === "free" || hasPremium())));
 }
 
@@ -533,6 +533,7 @@ async function resetPassword(email) {
   catch (e) { toast("Failed: " + e.message, "err"); }
 }
 async function logout() {
+  await securityLogOut();
   clearFastReads();warmMedia.clear();
   if (state._lockTick) { clearInterval(state._lockTick); state._lockTick = null; }
   if (state._tick) { clearInterval(state._tick); state._tick = null; }
@@ -620,6 +621,7 @@ function clearQCache() {
 
 async function readLegacyBank() {
   return memoRead("legacy-bank", async () => {
+    securityBankRequest();
     const snapshot = await getDocFromServer(doc(db, QUESTIONS_DOC));
     if (!snapshot.exists()) throw new Error("October–November question bank was not found");
     return rowList(snapshot.data());
@@ -629,6 +631,7 @@ async function readLegacyBank() {
 async function readSetRows(idx, {fresh = false, admin = false} = {}) {
   const uid = requireSession();
   const meta = setMeta(idx);
+  if (!state.isAdmin && securityRateLimited()) throw new Error("Too many question requests. Retry in a minute.");
   if (!admin && (!visibleSet(idx) || !canUseSet(idx))) return [];
   if (meta.group === OCT && !catalog.legacySplit) {
     return (await readLegacyBank()).filter(row => row.set === idx);
@@ -637,6 +640,7 @@ async function readSetRows(idx, {fresh = false, admin = false} = {}) {
   const key = `${uid}:${idx}:${meta.version}`;
   if (!fresh && questionCache.has(key)) return questionCache.get(key);
   return memoRead(`bank:${key}`, async () => {
+    securityBankRequest();
     const snapshot = await getDocFromServer(bankRef(idx));
     const data = snapshot.data();
     if (!data || data.version !== meta.version) throw new Error("This set changed. Please try again.");
@@ -818,6 +822,12 @@ function clearResult() { try { sessionStorage.removeItem(RESULT_KEY); } catch {}
 function render() {
   const root = $("app");
   const s = state.screen;
+  if (s !== "admin" || adminTab !== "security" || !state.isAdmin) securityCloseAdmin();
+  if (state.user && !state.isAdmin && securityIsBlocked(state.profile)) {
+    root.innerHTML = securityBlockedHTML();
+    $("securityLogout").onclick = logout;
+    return;
+  }
   let html = "";
 
   if (state.user && ["practice","past-sets"].includes(s) && !hasPremium()) {
@@ -842,6 +852,7 @@ function render() {
   else html = renderHomeScreen();
 
   root.innerHTML = html;
+  securityProtect(root);
   postRender();bindMedia();updateInstallBanner();bindFastButtons(root);bindAddedFeatures();updateRenewalNotice();
   void loadRouteData();
 }
@@ -1239,7 +1250,7 @@ function renderReview() {
       if (!items.length) return "";
       return `<h3 class="mt-2 mb-1" style="color:var(--purple);font-size:12px;letter-spacing:.8px;text-transform:uppercase">${esc(s.name)}</h3>
         ${items.map(it => `
-          <div class="card q-card mb-1" style="border-left:4px solid ${it.yourAns === it.correctAns ? "var(--green)" : "var(--red)"}">
+          <div class="card q-card mb-1" data-dj-set="${Number(r.setIdx)}" data-dj-question="${esc(SECTIONS.find(section=>section.short===s.short)?.key || "")}:${Number(it.idx)+1}" style="border-left:4px solid ${it.yourAns === it.correctAns ? "var(--green)" : "var(--red)"}">
             <div style="font-size:11px;font-weight:800;color:var(--muted);margin-bottom:6px">Q${it.idx + 1}${it.yourAns == null ? " · not answered" : ""}</div>
             <div class="q-text">${esc(it.q)}</div>${it.p ? `<div class="passage">${passageHTML(it.p)}</div>` : ""}
             ${it.img ? `<img src="${esc(it.img)}" loading="lazy" style="width:100%;border-radius:10px;margin-bottom:8px" onerror="this.style.display='none'">` : ""}
@@ -1380,7 +1391,7 @@ function renderBookmarks() {
       const sec = set.sections.find(s => s.key === bm.section); if (!sec) return "";
       const q = bm.id ? sec.questions.find(q=>q.id===bm.id) : sec.questions[bm.qi];
       if (!q) return `<div class="card mb-1 flex-between"><span>Set ${set.number} · Question unavailable</span><button class="btn btn-sm btn-ghost" data-rm-bm="${i}">Remove</button></div>`;
-      return `<div class="card q-card mb-1">
+      return `<div class="card q-card mb-1" data-dj-set="${Number(bm.set)}" data-dj-question="${esc(sec.key)}:${Number(q.originalIndex ?? bm.qi)+1}">
         <div class="flex-between mb-1">
           <span class="badge badge-info">Set ${set.number} · ${sec.short}</span>
           <button class="btn btn-sm btn-ghost" data-rm-bm="${i}">Remove</button>
@@ -1419,11 +1430,11 @@ function renderAdmin() {
   const tabs = [
     { id:"overview", label:"Overview" },{ id:"students", label:"Students" },
     { id:"requests", label:"Requests" },{ id:"questions", label:"Questions" },
-    { id:"reports", label:"Reports" },{ id:"settings", label:"Settings" }
+    { id:"reports", label:"Reports" },{ id:"settings", label:"Settings" },{ id:"security", label:"Security" }
   ];
   const contentMap = {
     overview: adminOverviewHTML, students: adminStudentsHTML, requests: adminRequestsHTML,
-    questions: adminQuestionsHTML, reports: adminReportsHTML, settings: adminSettingsHTML
+    questions: adminQuestionsHTML, reports: adminReportsHTML, settings: adminSettingsHTML, security: securityAdminHTML
   };
   return `${topbarHTML()}<div class="wrap" style="padding:16px 0 80px">
     <button class="btn btn-ghost btn-sm mb-2" data-go="profile">← Back</button>
@@ -2280,6 +2291,7 @@ function renderPracticeScreen() {
        { label:"Leave", cls:"btn-danger", onClick: () => { stopAudio(); state.practice = null; navigate("practice"); } }]);
   };
   if ($("playBtn")) $("playBtn").onclick = () => playAudio(q);
+  securityProtect(root);
   bindMedia();
   bindFastButtons(root);
 }
@@ -2326,6 +2338,7 @@ async function shareResult() {
 
 /* ============ ADMIN BINDINGS ============ */
 function bindAdminTab() {
+  if (adminTab === "security") securityBindAdmin();
   if (adminTab === "overview") {
     loadStats();
     $("refreshStats").onclick = () => {
@@ -2513,18 +2526,20 @@ function renderStudentRows(users) {
       <div class="flex-between mb-1">
         <div><h4>${esc(u.name || "Unnamed")}</h4><p class="muted small">${esc(u.email)}</p></div>
         <div class="badges">
-          ${u.status === "blocked" ? '<span class="badge badge-danger">Blocked</span>' : '<span class="badge badge-success">Active</span>'}
+          ${u.status === "blocked" ? '<span class="badge badge-danger">Blocked</span>' : securityIsBlocked(u) ? '<span class="badge badge-warn">Temporarily restricted</span>' : '<span class="badge badge-success">Active</span>'}
           ${premActive ? '<span class="badge badge-prem">Premium</span>' : ""}
           ${u.practiceAccess ? '<span class="badge badge-info">Practice</span>' : ""}
         </div>
       </div>
       <p class="muted small">Joined ${fmtDate(u.createdAt)}</p><p class="muted small">Note: ${esc(u.note||u.premium?.note||"No note")}</p><p class="muted small">Premium expires: ${fmtDate(u.premium?.expiry)}</p><div class="actions">
+        ${securityViewButton(u.uid)}
         <button data-uact="grant-prem" data-uid="${u.uid}">Grant Premium</button>
         <button data-uact="revoke" data-uid="${u.uid}">Remove Premium</button><button data-uact="note" data-uid="${u.uid}">Edit Note</button><button data-uact="device" data-uid="${u.uid}">Reset Device</button>
         <button class="${u.status === "blocked" ? "preview" : "del"}" data-uact="toggle-block" data-uid="${u.uid}" data-status="${u.status}">${u.status === "blocked" ? "Unblock" : "Block"}</button>
       </div>
     </div>`;
   }).join("");
+  securityBindProfiles(list);
   list.querySelectorAll("[data-uact]").forEach(b => {
     b.onclick = () => {
       if (["revoke","device","note"].includes(b.dataset.uact)) return studentAction(b.dataset.uact,b.dataset.uid);
@@ -2781,7 +2796,7 @@ async function toggleBlock(uid, currentStatus) {
     [{ label: "Cancel", cls: "btn-ghost" },
      { label: "Confirm", cls: newStatus === "blocked" ? "btn-danger" : "btn-primary", onClick: async () => {
        try {
-         await updateDoc(doc(db, "users", uid), { status: newStatus });
+         await securityAction(uid,newStatus === "blocked" ? "permanent-block" : "unblock");
          clearStudentPages();
          toast(`User ${newStatus}`, "ok"); loadStudents();
        } catch (e) { toast("Failed: " + e.message, "err"); }
@@ -2856,7 +2871,7 @@ async function readAppConfig() {
 }
 
 function loadRouteData() {
-  if (!state.user || !state.profile || state.profile.status === "blocked") return;
+  if (!state.user || !state.profile || (!state.isAdmin && securityIsBlocked(state.profile))) return;
   const uid = state.user.uid;
   const screen = state.screen;
   if (["home","sets","start"].includes(screen)) {
@@ -2908,7 +2923,7 @@ async function ensureSetAccess(idx, profile) {
   if (!profile) [, profile] = await Promise.all([readCatalog(true), freshProfile()]);
   if (!visibleSet(idx)) { comingSoon(); return false; }
   if (state.isAdmin) return true;
-  if (profile.status !== "active") throw new Error("This account is unavailable.");
+  if (profile.status !== "active" || securityIsBlocked(profile)) throw new Error("This account is unavailable.");
   if (setMeta(idx).access === "free") return true;
   await checkFreeAccess(profile);
   return true;
@@ -2944,14 +2959,14 @@ let presenceTimer;
 
 function startPresence() {
   clearInterval(presenceTimer);
-  if (state.isAdmin || state.profile?.status !== "active") return;
+  if (state.isAdmin || state.profile?.status !== "active" || securityIsBlocked(state.profile)) return;
   void touchPresence();
   presenceTimer = setInterval(touchPresence, 5 * 60000);
 }
 
 async function touchPresence() {
   const uid = state.user?.uid;
-  if (!uid || state.isAdmin || state.profile?.status !== "active" || document.visibilityState !== "visible") return;
+  if (!uid || state.isAdmin || state.profile?.status !== "active" || securityIsBlocked(state.profile) || document.visibilityState !== "visible") return;
   if (navigator.onLine === false) return;
   const key = `dj_presence_${uid}`;
   try {
@@ -2971,6 +2986,7 @@ document.addEventListener("visibilitychange", () => {
 let authGeneration = 0;
 onAuthStateChanged(auth, async (user) => {
   const generation = ++authGeneration;
+  securityStop();
   const previousUid = state.user?.uid;
   clearInterval(presenceTimer);
   clearInterval(state._tick);
@@ -3015,6 +3031,11 @@ onAuthStateChanged(auth, async (user) => {
     if (generation !== authGeneration || auth.currentUser?.uid !== user.uid) return;
     state.profile = profile;
     loadedViews.set(`${user.uid}:profile-refresh`,{time:Date.now()});
+    securityStart(user);
+    if (!state.isAdmin && securityIsBlocked(profile)) {
+      replaceNavigate("home");
+      return;
+    }
     if (profile.status !== "active" && !state.isAdmin) {
       state.screen = "home";
       render();
@@ -3077,6 +3098,7 @@ async function checkFreeAccess(profile) {
   const uid = requireSession();
   if (state.isAdmin) return {ok:true};
   const current = profile || await freshProfile();
+  if (securityIsBlocked(current)) throw new Error("This account is restricted.");
   if (!activeProfile(current)) throw new Error("An active premium plan is required.");
   const browser = deviceId();
   return onceJob("browser-access", async () => {
@@ -3172,7 +3194,7 @@ async function safeAction(name,data={}){
 }
 /* END FIRESTORE ACTIONS */
 
-function hasPremium(){return !!state.user && state.profile?.status!=="blocked" && (state.isAdmin || !!state.profile?.premium && daysLeft(state.profile.premium.expiry)>0);}
+function hasPremium(){return !!state.user && !securityIsBlocked(state.profile) && (state.isAdmin || !!state.profile?.premium && daysLeft(state.profile.premium.expiry)>0);}
 
 function audioClock(sec){return Number.isFinite(sec)?`${pad(Math.floor(sec/60))}:${pad(Math.floor(sec%60))}`:"00:00";}
 function mediaMarkup(q){return `<div class="media fixed-media">${q.img?`<div class="image-slot"><img src="${esc(resolveUrl(q.img))}" alt="Question illustration" decoding="async" fetchpriority="high" data-question-img><span class="image-error" hidden>Image unavailable</span><button type="button" class="image-zoom" aria-label="Zoom in image" data-image-zoom>⊕</button></div>`:""}${q.au?`<div class="audio-row" id="audRow"><button class="play-btn" id="playBtn" aria-label="Play or pause audio">Play</button><div class="audio-details"><span id="audioTime">00:00 / 00:00</span><progress id="audioProgress" value="0" max="100" aria-label="Audio progress"></progress><small id="audioLeft">${state.practice?"Unlimited practice":Math.max(0,MAX_PLAYS-(q.played||0))+" plays left"}</small></div></div>`:""}</div>`;}
@@ -3214,7 +3236,7 @@ function openQuestionReport() {
 
 function bindMedia(){
  prefetchUpcoming();
- document.querySelectorAll("[data-image-zoom]").forEach(b=>b.onclick=()=>{const img=b.parentElement.querySelector("img");if(img?.naturalWidth)openImageZoom(img.src);});
+ document.querySelectorAll("[data-image-zoom]").forEach(b=>b.onclick=()=>{const img=b.parentElement.querySelector("img");if(img?.naturalWidth)openImageZoom(img.src,img.closest(".q-card"));});
 
  document.querySelectorAll("[data-report]").forEach(button => button.onclick = openQuestionReport);
  document.querySelectorAll("[data-question-img]").forEach(img=>{img.onerror=()=>{img.style.visibility="hidden";const e=img.parentElement.querySelector(".image-error");if(e)e.hidden=false;};});
@@ -3251,11 +3273,14 @@ function prefetchUpcoming(){
  upcoming.forEach(q=>void warmQuestion(q));
 }
 
-function openImageZoom(src){
+function openImageZoom(src,card){
  const dialog=document.createElement("dialog");dialog.className="image-viewer";
  dialog.innerHTML=`<div class="zoom-toolbar"><button type="button" data-scale aria-label="Zoom in">⊕</button><button type="button" data-close aria-label="Zoom out and close">⊖ Close</button></div><div class="zoom-scroll"><img src="${esc(src)}" alt="Enlarged question image"></div>`;
  document.body.append(dialog);let large=false;const button=dialog.querySelector("[data-scale]");button.onclick=()=>{large=!large;dialog.classList.toggle("magnified",large);button.textContent=large?"⊖":"⊕";button.setAttribute("aria-label",large?"Zoom out":"Zoom in");};
- dialog.querySelector("[data-close]").onclick=()=>dialog.close();dialog.onclose=()=>dialog.remove();dialog.showModal();
+ dialog.querySelector("[data-close]").onclick=()=>dialog.close();dialog.onclose=()=>dialog.remove();
+  if (card?.dataset.djSet) dialog.dataset.djSet = card.dataset.djSet;
+  if (card?.dataset.djQuestion) dialog.dataset.djQuestion = card.dataset.djQuestion;
+  dialog.showModal();securityProtect(dialog);
 }
 async function copyText(value){try{await navigator.clipboard.writeText(value);toast("Copied","ok");}catch{modal("Copy this value",`<input class="input" readonly value="${esc(value)}" onclick="this.select()">`);}}
 async function openPayment(planId){
@@ -3548,6 +3573,1038 @@ function bindAddedFeatures() {
     const result=(state.results||[]).find(r=>Number(r.setIdx)===Number(b.dataset.summarySet));
     if (result) {closeModal();saveResult(result);navigate("result");}
   });
+}
+
+/* ============ CONTENT PROTECTION & SECURITY REVIEW ============ */
+const SECURITY_LABELS = {
+  login:"Session opened", logout:"Logout", copy:"Copy shortcut or clipboard attempt",
+  paste:"Paste attempt", menu:"Right-click attempt", imageSave:"Image save signal",
+  audioSave:"Audio save signal", shortcut:"Source or save shortcut",
+  image:"Image viewed", audio:"Audio played", rapid:"Rapid question requests"
+};
+const SECURITY_SCORES = {copy:2,paste:1,menu:1,imageSave:2,audioSave:2,shortcut:2,rapid:8};
+const SECURITY_INTERVAL = 30500;
+const SECURITY_REPORT_DELAY = 30000;
+const SECURITY_HOUR_MS = 3600000;
+const SECURITY_NEPAL_OFFSET_MS = 345*60000;
+const securityHourKey = now => Math.floor((now+SECURITY_NEPAL_OFFSET_MS)/SECURITY_HOUR_MS);
+const SECURITY_SCREENS = new Set(["exam","practice","review","bookmarks","result"]);
+let securitySession, securityUnsubscribe, securityExpiry, securityAdminPanel;
+const securityActivityRef = uid => doc(db,"securityActivity",uid);
+const securityPolicyRef = () => doc(db,"securitySettings","policy");
+const securityMs = value => value?.toMillis?.() ?? membershipUntil(value);
+const securityWhen = value => securityMs(value) ? new Date(securityMs(value)).toLocaleString("en-GB",{timeZone:"Asia/Kathmandu"}) : "—";
+function securityEffectiveUntil(profile,activity) {
+  const reset = securityMs(profile?.securityResetAt) || 0;
+  const shortAt = securityMs(activity?.autoShortAt) || 0;
+  const longAt = securityMs(activity?.autoLongAt) || 0;
+  return Math.max(securityMs(profile?.securityBlockUntil)||0,
+    shortAt > reset ? shortAt+SECURITY_HOUR_MS : 0,
+    longAt > reset ? longAt+24*SECURITY_HOUR_MS : 0);
+}
+const securityCurrentUntil = profile => securityEffectiveUntil(profile,state.isAdmin ? null : securitySession?.activity);
+const securityIsBlocked = profile => !!profile && (profile.status === "blocked" || securityCurrentUntil(profile) > Date.now());
+const securityStudent = () => Boolean(securitySession && state.user?.uid === securitySession.uid && !state.isAdmin);
+
+function securityCode(uid) {
+  let hash = 0xcbf29ce484222325n;
+  for (const char of uid) hash = BigInt.asUintN(64,(hash ^ BigInt(char.codePointAt(0))) * 0x100000001b3n);
+  return "DJ-" + (hash % 1000000000000n).toString().padStart(12,"0");
+}
+
+function securityStart(user) {
+  if (state.isAdmin) return;
+  let device = "";
+  try { device = deviceId(); } catch {}
+  const session = securitySession = {
+    uid:user.uid, device, browser:navigator.userAgent.slice(0,300),
+    pending:[], lastSignal:new Map(), bankReads:[],
+    until:0, nextFlush:0, blocked:securityIsBlocked(state.profile)
+  };
+  // A restored tab session is distinct from a new authentication.
+  const loginKey = `dj_security_login_${user.uid}`;
+  const authTime = user.metadata.lastSignInTime || "session";
+  try {
+    if (sessionStorage.getItem(loginKey) !== authTime) securityRecord("login");
+  } catch { securityRecord("login"); }
+  session.loginKey = loginKey;
+  session.authTime = authTime;
+  securityUnsubscribe = onSnapshot(doc(db,"users",user.uid), {includeMetadataChanges:true}, snap => {
+    if (securitySession !== session || !snap.exists() || snap.metadata.fromCache || snap.metadata.hasPendingWrites) return;
+    const profile = {uid:user.uid,...snap.data()};
+    const changed = securityIsBlocked(profile) !== session.blocked
+      || securityCurrentUntil(profile) !== securityCurrentUntil(state.profile)
+      || securityMs(profile.securityResetAt) !== securityMs(state.profile?.securityResetAt);
+    if (changed) {
+      state.profile = profile;
+      saveProfileCache(user.uid,profile);
+    } else if (state.profile) {
+      Object.assign(state.profile,{securityWarning:profile.securityWarning,securityWarningAt:profile.securityWarningAt,
+        securityWarningCount:profile.securityWarningCount});
+    }
+    securityRefreshAccess(profile);
+    const warningAt = securityMs(profile.securityWarningAt);
+    if (profile.securityWarning && warningAt && session.warningAt !== warningAt) {
+      const key = `dj_security_warning_${user.uid}`;
+      try { session.warningAt = Number(localStorage.getItem(key)) || 0; } catch {}
+      if (session.warningAt !== warningAt) {
+        session.warningAt = warningAt;
+        try { localStorage.setItem(key,String(warningAt)); } catch {}
+        if (!session.blocked) toast(profile.securityWarning,"warn");
+      }
+    }
+  }, error => console.warn("Security profile update",error.code));
+  session.stopActivity = onSnapshot(securityActivityRef(user.uid),{includeMetadataChanges:true},snap=>{
+    if (securitySession !== session || snap.metadata.fromCache || snap.metadata.hasPendingWrites) return;
+    session.activity = snap.data();
+    securityRefreshAccess(state.profile);
+    const at = securityMs(session.activity?.autoWarningAt);
+    if (!at || Date.now()-at > 120000 || session.autoWarningAt === at) return;
+    const key = `dj_auto_warning_${user.uid}`;
+    session.autoWarningAt = at;
+    try {
+      if (Number(localStorage.getItem(key)) === at) return;
+      localStorage.setItem(key,String(at));
+    } catch {}
+    toast("कृपया प्रश्न वा उत्तरको स्क्रिनसट लिने, कपी गर्ने वा सेभ गर्ने प्रयास नगर्नुहोस्।","err");
+    clearTimeout(_toastTimer);
+    _toastTimer = setTimeout(()=>$("toast")?.classList.remove("show"),5000);
+  },error=>console.warn("Hourly security update",error.code));
+  securityRefreshAccess(state.profile);
+}
+
+function securityStop() {
+  securityUnsubscribe?.();
+  securityUnsubscribe = null;
+  clearTimeout(securityExpiry);
+  clearTimeout(securitySession?.timer);
+  securitySession?.stopActivity?.();
+  for (const entry of securitySession?.fingerWindows?.values() || []) clearTimeout(entry.timer);
+  securitySession = null;
+  securityCloseAdmin();
+}
+
+function securityRefreshAccess(profile) {
+  const session = securitySession;
+  if (!session) return;
+  clearTimeout(securityExpiry);
+  const until = securityCurrentUntil(profile);
+  if (profile?.status !== "blocked" && until > Date.now()) {
+    securityExpiry = setTimeout(() => securityRefreshAccess(state.profile),
+      Math.min(2147483647,until - Date.now() + 50));
+  }
+  const blocked = securityIsBlocked(profile);
+  if (session.blocked === blocked) return;
+  session.blocked = blocked;
+  closeModal();
+  document.querySelector("dialog.image-viewer[open]")?.close();
+  if (blocked) {
+    if (state.exam) releaseExamLock(state.exam.setIdx);
+    clearInterval(state._tick);
+    clearInterval(state._lockTick);
+    stopAudio();
+    clearExamState();
+    clearResult();
+    questionCache.clear();
+    clearFastReads();
+    loadedViews.clear();
+    Object.assign(state,{exam:null,practice:null,sets:[],reviewAllowed:null});
+    replaceNavigate("home");
+  } else {
+    startPresence();
+    render();
+  }
+}
+
+function securityBlockedHTML() {
+  const until = securityCurrentUntil(state.profile);
+  const message = state.profile?.status === "blocked"
+    ? "Contact the administrator to restore your access."
+    : `Access resumes at ${securityWhen(until)} (Nepal time). Contact the administrator if you need help.`;
+  return `<main class="wrap page-space"><div class="card"><h2>Account restricted</h2>
+    <p class="muted mt-1">${esc(message)}</p>
+    <button class="btn btn-ghost mt-2" id="securityLogout">Logout</button></div></main>`;
+}
+
+function securityRecord(kind, detail = "", capture) {
+  if (!securityStudent() || !["copy","imageSave","audioSave","shortcut","rapid","login","logout"].includes(kind)) return;
+  const session = securitySession;
+  if (kind === "logout" && session.pending.some(event => event.kind === "logout")) return;
+  const now = Date.now();
+  const ex = state.practice || state.exam;
+  const q = ex?.sections[ex.si]?.questions[ex.qi];
+  const place = [state.screen, q ? `set_${q.set} / ${q.section} / Q${(q.originalIndex ?? ex.qi)+1}` : "", detail]
+    .filter(Boolean).join(" · ").slice(0,180);
+  const key = capture ? `${capture.method}:${capture.set}` : kind;
+  const last = session.lastSignal.get(key);
+  if (kind !== "logout" && last && now-last < 2000) return;
+  session.lastSignal.set(key,now);
+  if (session.pending.length >= 80) {
+    const replace = session.pending.findIndex(event => event.kind !== "login" && event.kind !== "logout" && event.kind !== "rapid");
+    if (replace === -1) return;
+    session.pending.splice(replace,1);
+  }
+  session.pending.push(capture ? {kind,place,at:now,capture} : {kind,place,at:now});
+  if (kind === "rapid") {
+    clearTimeout(session.timer);
+    session.timer = null;
+  }
+  securitySchedule(session,kind === "rapid" ? 0 : kind === "login" ? 1200 : SECURITY_REPORT_DELAY);
+}
+
+function securitySchedule(session, delay) {
+  if (!session.pending.length || session.timer || session.inFlight || securitySession !== session) return;
+  session.timer = setTimeout(() => {
+    session.timer = null;
+    void securityFlush(session);
+  },Math.max(delay,session.nextFlush-Date.now()));
+}
+
+function securityHourUpdate(old,policy,delta,hour,timestamp) {
+  const same = old.hourKey === hour;
+  const priorStage = same ? Number(old.hourStage)||0 : 0;
+  const hourPoints = (same ? Number(old.hourPoints)||0 : 0)+delta;
+  const warn = delta > 0 && policy.autoWarn === true && hourPoints >= 3 && priorStage < 1;
+  const short = delta > 0 && policy.autoBlock === true && hourPoints >= 5 && hourPoints < 8 && priorStage < 2;
+  const long = delta > 0 && policy.autoBlock === true && hourPoints >= 8 && priorStage < 3;
+  const patch = {hourKey:hour,hourPoints,hourStage:long ? 3 : short ? 2 : warn ? 1 : priorStage};
+  if (warn) patch.autoWarningAt = timestamp;
+  if (short) patch.autoShortAt = timestamp;
+  if (long) patch.autoLongAt = timestamp;
+  return patch;
+}
+
+function securityFlush(session,force = false) {
+  if (session.inFlight) return session.inFlight;
+  if (securitySession !== session || !session.pending.length || !navigator.onLine || (!force && Date.now() < session.nextFlush)) {
+    securitySchedule(session,15000);
+    return Promise.resolve();
+  }
+  clearTimeout(session.timer);
+  session.timer = null;
+  const counts = Object.fromEntries(Object.keys(SECURITY_LABELS).map(key => [key,0]));
+  let included = 0;
+  let signals = 0;
+  for (const event of session.pending) {
+    const count = event.threeFinger?.count || 1;
+    if (signals+count > 80) break;
+    counts[event.kind] += count;
+    signals += count;
+    included++;
+  }
+  const events = session.pending.splice(0,included);
+  const suspicious = Object.keys(SECURITY_SCORES).reduce((n,key) => n+counts[key],0);
+  const points = Object.entries(SECURITY_SCORES).reduce((n,[key,weight]) => n+counts[key]*weight,0);
+  const severe = counts.copy+counts.shortcut+counts.rapid;
+  const summary = securityActivityRef(session.uid);
+  const report = doc(collection(summary,"events"));
+  const updatedAt = serverTimestamp();
+  const captureGroups = securityCaptureGroups(events);
+  const captureSummary = {
+    setSignals:captureGroups.reduce((n,group)=>n+group.signals,0),
+    uniqueQuestions:captureGroups.reduce((n,group)=>n+group.questions.size,0)
+  };
+  const captureSignals = Math.min(counts.imageSave,events.filter(securityCaptureData).length);
+  const activity = {createdAt:updatedAt,eventDetails:JSON.stringify({events,captureSummary}),counts,suspicious,severe,points,
+    captureSignals,device:session.device,browser:session.browser};
+  const stats = {lastEvent:report.id,updatedAt,
+    totalSuspicious:increment(suspicious),copyCount:increment(counts.copy)};
+  if (counts.logout) stats.logoutAt = updatedAt;
+  if (suspicious) Object.assign(stats,{riskAt:updatedAt,riskId:report.id,riskPoints:points,riskSevere:severe});
+  session.nextFlush = Date.now()+SECURITY_INTERVAL;
+  const commit = () => {
+    if (!suspicious) {
+      const batch = writeBatch(db);
+      batch.set(report,activity);
+      batch.set(summary,stats,{merge:true});
+      return batch.commit();
+    }
+    return runTransaction(db,async transaction=>{
+      const [old,policy] = await Promise.all([transaction.get(summary),transaction.get(securityPolicyRef())]);
+      const prior = old.data() || {};
+      const hour = securityHourKey(Date.now());
+      const hourly = securityHourUpdate(prior,policy.data() || {},points-2*captureSignals,hour,updatedAt);
+      const priorStage = prior.hourKey === hour ? Number(prior.hourStage)||0 : 0;
+      const autoTier = hourly.hourStage > priorStage ? hourly.hourStage : 0;
+      transaction.set(report,{...activity,autoTier});
+      transaction.set(summary,{...stats,...hourly},{merge:true});
+    });
+  };
+  session.inFlight = commit().then(() => {
+    session.nextFlush = Date.now()+SECURITY_INTERVAL;
+    if (counts.login) {
+      try { sessionStorage.setItem(session.loginKey,session.authTime); } catch {}
+    }
+  }).catch(error => {
+    session.pending = [...events,...session.pending].slice(0,80);
+    if (error.code !== "permission-denied") console.warn("Security activity report",error.code);
+    session.nextFlush = Date.now()+SECURITY_INTERVAL;
+  }).finally(() => {
+    session.inFlight = null;
+    securitySchedule(session,0);
+  });
+  return session.inFlight;
+}
+
+async function securityLogOut() {
+  const session = securitySession;
+  if (!session) return;
+  securityDrainFingerWindows(session);
+  securityRecord("logout");
+  // Preserve ordinary sign-out even when offline, or when another tab owns the write window.
+  const flush = async () => {
+    await session.inFlight;
+    await securityFlush(session,true);
+  };
+  if (navigator.onLine) await Promise.race([flush(),new Promise(resolve => setTimeout(resolve,650))]);
+  try { sessionStorage.removeItem(session.loginKey); } catch {}
+}
+
+function securityBankRequest() {
+  if (state.isAdmin) return;
+  if (securityIsBlocked(state.profile)) throw new Error("This account is restricted.");
+  if (!securityStudent()) return;
+  const session = securitySession;
+  const now = Date.now();
+  if (session.until > now) throw new Error("Too many question requests. Retry in a minute.");
+  session.bankReads = session.bankReads.filter(time => now-time < 20000);
+  if (session.bankReads.length >= 16) {
+    session.until = now+60000;
+    securityRecord("rapid","60-second browser cooldown");
+    throw new Error("Too many question requests. Retry in a minute.");
+  }
+  session.bankReads.push(now);
+}
+
+function securityRateLimited() {
+  return securityStudent() && securitySession.until > Date.now();
+}
+
+function securityProtect(scope) {
+  if (!securityStudent() || securityIsBlocked(state.profile) || !SECURITY_SCREENS.has(state.screen)) return;
+  const surfaces = scope.matches?.(".image-viewer") ? [scope] : scope.querySelectorAll(".q-card,.result-card");
+  for (const surface of surfaces) {
+    const ex = state.screen === "exam" ? state.exam : state.screen === "practice" ? state.practice : null;
+    const section = ex?.sections[ex.si];
+    const current = section?.questions[ex.qi];
+    if (current && !surface.dataset.djQuestion) {
+      surface.dataset.djSet = current.set || ex.set?.idx || "";
+      surface.dataset.djQuestion = `${current.section || section.key}:${(current.originalIndex ?? ex.qi)+1}`;
+    }
+    if (!surface.hasAttribute("data-dj-protected")) {
+      surface.setAttribute("data-dj-protected","");
+      const watermark = document.createElement("div");
+      watermark.className = "dj-watermark";
+      watermark.setAttribute("aria-hidden","true");
+      const code = securityCode(state.user.uid);
+      for (let i=0;i<6;i++) {
+        const mark = document.createElement("span");
+        mark.textContent = code;
+        watermark.append(mark);
+      }
+      surface.append(watermark);
+    }
+    surface.querySelectorAll("img").forEach(image => {
+      image.draggable = false;
+    });
+    surface.querySelectorAll("audio").forEach(audio => {
+      audio.setAttribute("controlslist","nodownload");
+    });
+  }
+}
+
+function securityBoundary(target) {
+  return target instanceof Element && target.closest("[data-dj-protected]");
+}
+function securityEditable(target) {
+  return target instanceof Element && target.closest("input,textarea,select,[contenteditable]:not([contenteditable=false])");
+}
+
+document.addEventListener("contextmenu",event => {
+  if (!securityStudent() || !securityBoundary(event.target) || securityEditable(event.target)) return;
+  event.preventDefault();
+},true);
+
+document.addEventListener("dragstart",event => {
+  if (!securityStudent() || !securityBoundary(event.target) || !event.target.closest("img")) return;
+  event.preventDefault();
+},true);
+
+document.addEventListener("click",event => {
+  if (!securityStudent() || !securityBoundary(event.target)) return;
+  const link = event.target.closest("a[download]");
+  if (!link) return;
+  event.preventDefault();
+  const media = link.querySelector("img,audio");
+  const kind = media?.matches("img") || /\.(?:avif|gif|jpe?g|png|webp)(?:[?#]|$)/i.test(link.href)
+    ? "imageSave" : media?.matches("audio") || /\.(?:aac|m4a|mp3|ogg|wav)(?:[?#]|$)/i.test(link.href)
+      ? "audioSave" : "shortcut";
+  securityRecord(kind,"Download link");
+},true);
+
+for (const kind of ["copy","cut","paste","selectstart"]) {
+  document.addEventListener(kind,event => {
+    if (!securityStudent() || securityEditable(event.target)) return;
+    const anchor = window.getSelection()?.anchorNode;
+    const boundary = securityBoundary(event.target) || securityBoundary(anchor?.parentElement);
+    if (!boundary) return;
+    event.preventDefault();
+    if (kind === "copy" || kind === "cut") securityRecord("copy");
+  },true);
+}
+
+window.addEventListener("keydown",event => {
+  if (!securityStudent() || !SECURITY_SCREENS.has(state.screen) || securityEditable(event.target)) return;
+  const protectedSurface = document.querySelector("[data-dj-protected]");
+  if (!protectedSurface || (!event.ctrlKey && !event.metaKey) || event.altKey) return;
+  const key = event.key.toLowerCase();
+  if (!["c","x","v","u","s"].includes(key)) return;
+  if (document.querySelector("#modal.show") && !securityBoundary(event.target)) return;
+  event.preventDefault();
+  event.stopImmediatePropagation();
+  if (event.repeat) return;
+  if (key === "s" && event.target instanceof Element && event.target.closest("img,.image-viewer")) {
+    securityRecord("imageSave","Save shortcut");
+  } else if (key !== "v") {
+    securityRecord(key === "c" || key === "x" ? "copy" : "shortcut",
+      key === "s" ? "Save shortcut" : key === "u" ? "View source shortcut" : "");
+  }
+},true);
+
+window.addEventListener("online",() => { if (securitySession) securitySchedule(securitySession,0); });
+window.addEventListener("pagehide",() => {
+  const session = securitySession;
+  if (!session) return;
+  securityDrainFingerWindows(session);
+  void securityFlush(session);
+});
+
+/* Browser-observed capture signals. The browser does not confirm an OS screenshot. */
+const SECURITY_CAPTURE_METHODS = {
+  "print-screen":"Print Screen key received",
+  "three-finger":"Three-finger downward swipe"
+};
+let securityTouchGesture;
+
+function securityCaptureData(event) {
+  const capture = event?.capture;
+  if (event?.kind !== "imageSave" || typeof capture?.method !== "string" ||
+    !Object.hasOwn(SECURITY_CAPTURE_METHODS,capture.method) || !SECURITY_SCREENS.has(capture.screen)) return null;
+  return capture;
+}
+
+function securityReportEvents(details) {
+  try {
+    const decoded = JSON.parse(details);
+    const events = Array.isArray(decoded) ? decoded : decoded?.events;
+    return Array.isArray(events) ? events.slice(0,80) : [];
+  } catch { return []; }
+}
+
+function securityCaptureGroups(events) {
+  const groups = new Map();
+  for (const event of events) {
+    const capture = securityCaptureData(event);
+    if (!capture) continue;
+    const set = Number.isInteger(capture.set) && defaultSets[capture.set] ? capture.set : 0;
+    let group = groups.get(set);
+    if (!group) {
+      group = {set,signals:0,total:null,questions:new Map(),methods:new Map(),screens:new Map()};
+      groups.set(set,group);
+    }
+    group.signals++;
+    if (Number.isInteger(capture.total) && capture.total > 0 && capture.total <= 300) {
+      group.total = Math.max(group.total || 0,capture.total);
+    }
+    group.methods.set(capture.method,(group.methods.get(capture.method) || 0)+1);
+    group.screens.set(capture.screen,(group.screens.get(capture.screen) || 0)+1);
+    if (!Array.isArray(capture.questions)) continue;
+    const refs = new Set(capture.questions.slice(0,8));
+    for (const ref of refs) {
+      if (typeof ref === "string" && /^[a-z]{2}:\d{1,3}$/.test(ref)) {
+        group.questions.set(ref,(group.questions.get(ref) || 0)+1);
+      }
+    }
+  }
+  return [...groups.values()].sort((a,b)=>a.set-b.set);
+}
+
+function securityCaptureInView(element) {
+  const box = element.getBoundingClientRect();
+  const viewport = window.visualViewport;
+  const top = viewport?.offsetTop || 0;
+  const left = viewport?.offsetLeft || 0;
+  const bottom = top+(viewport?.height || window.innerHeight);
+  const right = left+(viewport?.width || window.innerWidth);
+  return Math.min(bottom,box.bottom)-Math.max(top,box.top) >= 24 &&
+    Math.min(right,box.right)-Math.max(left,box.left) >= 24 &&
+    getComputedStyle(element).visibility === "visible";
+}
+
+function securityCaptureContext(method) {
+  const screen = state.screen;
+  if (!securityStudent() || !SECURITY_SCREENS.has(screen) || securityIsBlocked(state.profile) ||
+    document.visibilityState !== "visible" || document.querySelector("#modal.show")) return null;
+  const zoom = document.querySelector("dialog.image-viewer[open][data-dj-protected]");
+  const cards = zoom ? [zoom] : [...document.querySelectorAll("#app [data-dj-protected]")].filter(securityCaptureInView);
+  const result = screen === "review" || screen === "result" ? loadResult() : null;
+  const ex = screen === "exam" ? state.exam : screen === "practice" ? state.practice : null;
+  const total = result ? Number(result.correct)+Number(result.wrong)+Number(result.unanswered)
+    : screen === "exam" ? ex?.sections.reduce((n,section)=>n+section.questions.length,0) : null;
+  const fallbackSet = result?.setIdx || ex?.set?.idx || 0;
+  const groups = new Map();
+  for (const card of cards) {
+    const set = Number(card.dataset.djSet) || fallbackSet;
+    if (!defaultSets[set]) continue;
+    if (!groups.has(set)) groups.set(set,new Set());
+    const question = card.dataset.djQuestion;
+    if (question && groups.get(set).size < 8) groups.get(set).add(question);
+  }
+  if (!groups.size && screen === "result" && defaultSets[fallbackSet]) groups.set(fallbackSet,new Set());
+  if (!groups.size) return null;
+  // A capture may intersect multiple sets on the bookmarks screen, and only the visible cards are counted.
+  return [...groups].slice(0,3).map(([set,questions]) => {
+    const knownTotal = total || Number(setMeta(set).questionCount);
+    return {method,screen,set,total:Number.isInteger(knownTotal) && knownTotal > 0 ? Math.min(knownTotal,300) : null,
+      questions:[...questions]};
+  });
+}
+
+function securityObserveCapture(method) {
+  const contexts = securityCaptureContext(method);
+  if (!contexts) return;
+  for (const capture of contexts) {
+    securityRecord("imageSave","Browser-observed capture signal",capture);
+  }
+}
+
+function securityPrintScreen(event) {
+  if (event.isTrusted && !event.repeat && (event.key === "PrintScreen" || event.code === "PrintScreen")) {
+    securityObserveCapture("print-screen");
+  }
+}
+window.addEventListener("keydown",securityPrintScreen,true);
+window.addEventListener("keyup",securityPrintScreen,true);
+
+function securityTouchStart(event) {
+  if (!event.isTrusted || !securityStudent() || !SECURITY_SCREENS.has(state.screen)) return;
+  const now = performance.now();
+  if (event.touches.length === 1 || (!securityTouchGesture && event.touches.length === 3)) {
+    securityTouchGesture = {session:securitySession, began:now,screen:state.screen};
+  }
+  const gesture = securityTouchGesture;
+  if (!gesture || gesture.session !== securitySession || gesture.screen !== state.screen) return;
+  if (event.touches.length > 3 || now-gesture.began > 150) {
+    securityTouchGesture = null;
+    return;
+  }
+  if (event.touches.length === 3) {
+    gesture.points = Array.from(event.touches,touch=>({id:touch.identifier,x:touch.clientX,y:touch.clientY}));
+    gesture.occurredOnContent = Boolean(securityBoundary(event.target));
+  }
+}
+
+function securityTouchMove(event) {
+  const gesture = securityTouchGesture;
+  if (!event.isTrusted || !gesture?.points || !gesture.occurredOnContent ||
+    gesture.session !== securitySession || gesture.screen !== state.screen || event.touches.length !== 3) return;
+  if (performance.now()-gesture.began > 750) {
+    securityTouchGesture = null;
+    return;
+  }
+  const current = new Map(Array.from(event.touches,touch=>[touch.identifier,touch]));
+  const movement = gesture.points.map(point=>{
+    const touch = current.get(point.id);
+    return touch ? {dx:touch.clientX-point.x,dy:touch.clientY-point.y} : {dx:Infinity,dy:0};
+  });
+  if (movement.some(move=>Math.abs(move.dx)>36 || move.dy < -8)) {
+    securityTouchGesture = null;
+    return;
+  }
+  if (movement.every(move=>move.dy>=72) &&
+    Math.max(...movement.map(move=>move.dy))-Math.min(...movement.map(move=>move.dy)) <= 40) {
+    securityTouchGesture = null;
+    securityObserveCapture("three-finger");
+  }
+}
+
+const securityTouchOptions = {capture:true,passive:true};
+document.addEventListener("touchstart",securityTouchStart,securityTouchOptions);
+document.addEventListener("touchmove",securityTouchMove,securityTouchOptions);
+for (const name of ["touchend","touchcancel"]) {
+  document.addEventListener(name,()=>{securityTouchGesture = null;},securityTouchOptions);
+}
+
+const SECURITY_FINGER_WINDOW = 10000;
+
+function securityQueueFingerWindow(session,key,entry) {
+  clearTimeout(entry.timer);
+  session.fingerWindows.delete(key);
+  if (securitySession !== session || !entry.count || session.pending.length >= 80) return;
+  const {screen,set,bucketAt,count,totalMs,maxMs,interrupted} = entry;
+  session.pending.push({
+    kind:"menu",at:bucketAt,place:screen,
+    threeFinger:{screen,set,bucketAt,count,totalMs,maxMs,interrupted}
+  });
+  securitySchedule(session,0);
+}
+
+function securityFinishFingerTouch(session,interrupted = false) {
+  const active = session?.fingerTouch;
+  if (!active) return;
+  session.fingerTouch = null;
+  const {entry,key,started} = active;
+  const duration = Math.max(0,Math.round(performance.now()-started));
+  if (entry.count < 80) {
+    entry.count++;
+    entry.totalMs += duration;
+    entry.maxMs = Math.max(entry.maxMs,duration);
+    if (interrupted) entry.interrupted++;
+  }
+  if (!entry.timer) {
+    entry.timer = setTimeout(()=>{
+      entry.timer = null;
+      if (session.fingerTouch?.entry !== entry) securityQueueFingerWindow(session,key,entry);
+    },Math.max(0,entry.bucketAt+SECURITY_FINGER_WINDOW-Date.now()));
+  }
+}
+
+function securityDrainFingerWindows(session) {
+  securityFinishFingerTouch(session,true);
+  for (const [key,entry] of session.fingerWindows || []) {
+    securityQueueFingerWindow(session,key,entry);
+  }
+}
+
+function securityObserveFingerCount(event) {
+  if (!event.isTrusted || !securityStudent()) return;
+  const session = securitySession;
+  const count = event.touches.length;
+  if (count !== 3 || event.type === "touchcancel") {
+    securityFinishFingerTouch(session,event.type === "touchcancel");
+    return;
+  }
+  if (session.fingerTouch || !securityBoundary(event.target)) return;
+  const contexts = securityCaptureContext("three-finger");
+  if (!contexts) return;
+  const touchedSet = Number(securityBoundary(event.target).dataset?.djSet);
+  const {screen,set} = contexts.find(context=>context.set === touchedSet) || contexts[0];
+  const at = Date.now();
+  const bucketAt = Math.floor(at/SECURITY_FINGER_WINDOW)*SECURITY_FINGER_WINDOW;
+  const key = `${bucketAt}:${screen}:${set}`;
+  session.fingerWindows ??= new Map();
+  let entry = session.fingerWindows.get(key);
+  if (!entry) {
+    entry = {screen,set,bucketAt,count:0,totalMs:0,maxMs:0,interrupted:0};
+    session.fingerWindows.set(key,entry);
+  }
+  session.fingerTouch = {entry,key,started:performance.now()};
+}
+
+for (const name of ["touchstart","touchend","touchcancel"]) {
+  document.addEventListener(name,securityObserveFingerCount,securityTouchOptions);
+}
+document.addEventListener("visibilitychange",()=>{
+  if (document.visibilityState === "hidden") securityFinishFingerTouch(securitySession,true);
+});
+
+function securityFingerRiskWindows(events) {
+  const windows = new Map();
+  for (const event of events) {
+    const touch = event?.threeFinger;
+    if (event?.kind !== "menu" || !Number.isSafeInteger(touch?.bucketAt) ||
+      !Number.isInteger(touch.count) || touch.count < 1 || touch.count > 80) continue;
+    windows.set(touch.bucketAt,(windows.get(touch.bucketAt) || 0)+touch.count);
+  }
+  return windows;
+}
+
+const SECURITY_POLICY = {autoWarn:false,autoBlock:false};
+const securityActions = uid => collection(db,"users",uid,"securityActions");
+const securityViewButton = uid => `<button data-security-uid="${esc(uid)}">Security profile</button>`;
+const securityRisk = row => Number(row.riskPoints)||0;
+
+function securityAdminHTML() {
+  return `<section class="card dj-security">
+    <div class="flex-between"><h3>Content security</h3><button type="button" id="securityRefresh" class="btn btn-ghost btn-sm">Refresh</button></div>
+    <div class="dj-security-stats" id="securityStats" aria-live="polite">Loading activity totals…</div>
+    <form id="securityPolicyForm" class="dj-security-actions">
+      <label><input type="checkbox" name="autoWarn"> Auto warning</label>
+      <label><input type="checkbox" name="autoBlock"> Auto temporary block</label>
+      <button type="submit" class="btn btn-primary btn-sm" disabled>Save automation</button>
+    </form>
+    <p class="muted small">Automation is enforced by Firestore when student reports arrive, including when this tab is closed. Points reset at the start of each Nepal clock hour. 3 points: warning. 5 points: 1-hour block. 8 points: 24-hour block. Each recorded three-finger touch adds 1 point.</p>
+    <p id="securityStatus" class="muted small" role="status"></p>
+  </section>
+  <section class="card dj-security mt-2"><h3>Recent security alerts</h3><div id="securityAlerts">Loading alerts…</div></section>
+  <section class="card dj-security mt-2"><h3>Live active students</h3><p class="muted small">Browser seen in the last 7 minutes.</p><div id="securityLive">Loading presence…</div></section>
+  <section class="card dj-security mt-2"><h3>Blocked students</h3><div id="securityBlockedList">Loading restrictions…</div>
+  <button class="btn btn-ghost btn-sm mt-1" id="securityMoreBlocked">Next restrictions</button>
+  <button type="button" class="btn btn-ghost btn-sm mt-1" id="securityAutoBlocks">Load recent automatic blocks</button>
+  <div id="securityAutoBlockedList" aria-live="polite"></div></section>`;
+}
+
+function securityCloseAdmin() {
+  if (!securityAdminPanel) return;
+  securityAdminPanel.unsubscribe.forEach(stop => stop());
+  clearInterval(securityAdminPanel.presenceTimer);
+  securityAdminPanel = null;
+}
+
+function securityBindProfiles(root) {
+  root?.querySelectorAll("[data-security-uid]").forEach(button => {
+    button.onclick = () => void securityOpenStudent(button.dataset.securityUid);
+  });
+}
+
+function securityAlertRow(row) {
+  return `<div class="dj-security-row"><div><b>${securityCode(row.uid)}</b>
+    <p class="small muted">${securityWhen(row.riskAt)} · Risk ${securityRisk(row)} · ${Number(row.copyCount)||0} copy attempts</p></div>
+    ${securityViewButton(row.uid)}</div>`;
+}
+
+function securityBindAdmin() {
+  securityCloseAdmin();
+  const panel = securityAdminPanel = {unsubscribe:[],policy:null,
+    alerts:[],presence:[],blockedCursors:[null,null],blockedDone:[false,false]};
+  const status = $("securityStatus");
+  const form = $("securityPolicyForm");
+  const fail = error => { if (status.isConnected) status.textContent = "Security data unavailable: " + error.message; };
+  const showPresence = () => {
+    const root = $("securityLive");
+    if (securityAdminPanel !== panel || !root) return;
+    const recent = panel.presence.filter(row => Date.now()-securityMs(row.lastSeen) < 420000 &&
+      row.status === "active" && !securityIsBlocked(row) && row.role !== "admin" && row.email !== ADMIN_EMAIL);
+    root.innerHTML = recent.length ? recent.map(row =>
+      `<div class="dj-security-row"><div><b>${esc(row.name || row.email || securityCode(row.uid))}</b>
+      <span class="small muted"> ${securityCode(row.uid)} · ${securityWhen(row.lastSeen)}</span></div>
+      ${securityViewButton(row.uid)}</div>`).join("") : "<p>No recently active students.</p>";
+    securityBindProfiles(root);
+  };
+  const users = collection(db,"users");
+  const reports = collection(db,"securityActivity");
+  panel.unsubscribe.push(onSnapshot(securityPolicyRef(),snap => {
+    panel.policy = {...SECURITY_POLICY,...snap.data()};
+    form.elements.autoWarn.checked = panel.policy.autoWarn;
+    form.elements.autoBlock.checked = panel.policy.autoBlock;
+    form.querySelector("button").disabled = false;
+  },fail));
+  const alertsQuery = query(reports,orderBy("riskAt","desc"),limit(25));
+  const presenceQuery = () => query(users,where("lastSeen",">",new Date(Date.now()-420000)),orderBy("lastSeen","desc"),limit(25));
+  function applyAlerts(snap) {
+    const root = $("securityAlerts");
+    if (!root || securityAdminPanel !== panel) return;
+    panel.alerts = snap.docs.map(item => ({uid:item.id,...item.data()}));
+    root.innerHTML = panel.alerts.length ? panel.alerts.map(securityAlertRow).join("") : "<p>No suspicious activity reported.</p>";
+    securityBindProfiles(root);
+  }
+  function applyPresence(snap) {
+    panel.presence = snap.docs.map(item => ({uid:item.id,...item.data()}));
+    showPresence();
+  }
+  panel.unsubscribe.push(onSnapshot(alertsQuery,applyAlerts,fail));
+  panel.unsubscribe.push(onSnapshot(presenceQuery(),applyPresence,fail));
+  panel.presenceTimer = setInterval(showPresence,30000);
+
+  async function totals() {
+    try {
+      const [suspicious,copies,permanent,temporary] = await Promise.all([
+        getAggregateFromServer(reports,{total:sum("totalSuspicious")}),
+        getAggregateFromServer(reports,{total:sum("copyCount")}),
+        getCountFromServer(query(users,where("status","==","blocked"))),
+        getCountFromServer(query(users,where("securityBlockUntil",">",new Date())))
+      ]);
+      if (securityAdminPanel !== panel) return;
+      $("securityStats").innerHTML = `<div><b>${suspicious.data().total}</b> Suspicious activities</div>
+        <div><b>${copies.data().total}</b> Copy attempts</div>
+        <div><b>${permanent.data().count}</b> Permanent blocks</div>
+        <div><b>${temporary.data().count}</b> Manual temporary blocks</div>`;
+    } catch (error) { fail(error); return false; }
+    return true;
+  }
+  async function blocked(reset = false) {
+    if (panel.blockedLoading && !reset) return;
+    const request = panel.blockedRequest = Symbol();
+    panel.blockedLoading = true;
+    const more = $("securityMoreBlocked");
+    const root = $("securityBlockedList");
+    more.disabled = true;
+    if (reset) {
+      panel.blockedCursors = [null,null];
+      panel.blockedDone = [false,false];
+    }
+    try {
+      const searches = [
+        [where("status","==","blocked")],
+        [where("securityBlockUntil",">",new Date()),orderBy("securityBlockUntil")]
+      ];
+      const pages = await Promise.all(searches.map((constraints,i) => panel.blockedDone[i] ? null :
+        getDocsFromServer(query(users,...constraints,...(panel.blockedCursors[i] ? [startAfter(panel.blockedCursors[i])] : []),limit(15)))));
+      if (!root.isConnected || panel.blockedRequest !== request) return;
+      const rows = new Map();
+      pages.forEach((page,i) => {
+        if (!page) return;
+        panel.blockedDone[i] = page.size < 15;
+        panel.blockedCursors[i] = page.docs.at(-1);
+        page.docs.forEach(item => rows.set(item.id,item.data()));
+      });
+      root.innerHTML = [...rows].filter(([,row]) => securityIsBlocked(row)).map(([uid,row]) =>
+        `<div class="dj-security-row"><div><b>${esc(row.name || row.email || securityCode(uid))}</b>
+        <p class="small muted">${securityCode(uid)} · ${row.status === "blocked" ? "Permanent" : "Until " + securityWhen(row.securityBlockUntil)}</p></div>
+        ${securityViewButton(uid)}</div>`).join("") || "<p>No blocked students on this page.</p>";
+      securityBindProfiles(root);
+    } catch (error) { fail(error); return false; }
+    finally {
+      if (panel.blockedRequest === request) {
+        panel.blockedLoading = false;
+        more.disabled = panel.blockedDone.every(Boolean);
+      }
+    }
+    return true;
+  }
+  form.onsubmit = async event => {
+    event.preventDefault();
+    const save = form.querySelector("button");
+    save.disabled = true;
+    try {
+      await setDoc(securityPolicyRef(),{autoWarn:form.elements.autoWarn.checked,autoBlock:form.elements.autoBlock.checked});
+      status.textContent = "Automation settings saved.";
+    } catch (error) { fail(error); }
+    finally { save.disabled = false; }
+  };
+  $("securityAutoBlocks").onclick = async () => {
+    const button = $("securityAutoBlocks");
+    const root = $("securityAutoBlockedList");
+    button.disabled = true;
+    root.textContent = "Loading recent automatic blocks…";
+    try {
+      const now = Date.now();
+      const pages = await Promise.all([["autoShortAt",1],["autoLongAt",24]].map(([key,hours])=>
+        getDocsFromServer(query(reports,where(key,">",new Date(now-hours*SECURITY_HOUR_MS)),orderBy(key,"desc"),limit(15)))));
+      const candidates = new Map(pages.flatMap(page=>page.docs.map(item=>[item.id,item.data()])));
+      const rows = await Promise.all([...candidates].map(async ([uid,activity])=>{
+        const profile = (await getDocFromServer(doc(db,"users",uid))).data();
+        return {uid,profile,until:securityEffectiveUntil({securityResetAt:profile?.securityResetAt},activity)};
+      }));
+      if (securityAdminPanel !== panel || !root.isConnected) return;
+      const active = rows.filter(row=>row.profile && row.until>Date.now()).sort((a,b)=>b.until-a.until);
+      root.innerHTML = active.map(({uid,profile,until})=>
+        `<div class="dj-security-row"><div><b>${esc(profile.name || profile.email || securityCode(uid))}</b>
+        <p class="small muted">Automatic block until ${securityWhen(until)}</p></div>${securityViewButton(uid)}</div>`).join("")
+        || "<p>No recent automatic blocks are active.</p>";
+      securityBindProfiles(root);
+    } catch (error) {
+      if (root.isConnected) root.textContent = "Automatic blocks unavailable: "+error.message;
+    } finally {
+      button.disabled = false;
+    }
+  };
+  panel.refresh = () => Promise.all([totals(),blocked(true)]);
+  const refreshButton = $("securityRefresh");
+  refreshButton.onclick = async () => {
+    refreshButton.disabled = true;
+    status.textContent = "Refreshing security data…";
+    try {
+      const results = await Promise.allSettled([
+        panel.refresh(),getDocsFromServer(alertsQuery).then(applyAlerts),
+        getDocsFromServer(presenceQuery()).then(applyPresence)
+      ]);
+      if (securityAdminPanel !== panel) return;
+      const failed = results.find(result=>result.status === "rejected");
+      if (failed) fail(failed.reason);
+      else if (results[0].value.every(Boolean)) status.textContent = "Security data refreshed.";
+    } finally {
+      refreshButton.disabled = false;
+    }
+  };
+  $("securityMoreBlocked").onclick = () => void blocked();
+  panel.refresh();
+}
+
+function securityAction(uid,action,message = "",minutes = 30) {
+  if (!state.isAdmin) throw new Error("Admin access is required.");
+  const actor = requireSession();
+  const profile = doc(db,"users",uid);
+  const history = doc(securityActions(uid));
+  return runTransaction(db,async transaction => {
+    const snap = await transaction.get(profile);
+    if (state.user?.uid !== actor || !state.isAdmin || !snap.exists()) throw new Error("Student account unavailable.");
+    const current = snap.data();
+    if (current.role === "admin" || current.email === ADMIN_EMAIL) throw new Error("Choose a student account.");
+    const patch = {};
+    const createdAt = serverTimestamp();
+    if (action === "warning") Object.assign(patch,{
+      securityWarningCount:increment(1),securityWarning:message,securityWarningAt:createdAt
+    });
+    if (action === "temporary-block") {
+      if (current.status === "blocked") throw new Error("Unblock the permanent restriction first.");
+      patch.securityBlockUntil = new Date(Date.now()+minutes*60000);
+    }
+    if (action === "permanent-block" || action === "unblock") {
+      patch.status = action === "unblock" ? "active" : "blocked";
+      patch.securityBlockUntil = null;
+      if (action === "unblock") patch.securityResetAt = createdAt;
+    }
+    if (action === "reset-warnings") Object.assign(patch,{securityWarningCount:0,securityWarning:"",
+      securityWarningAt:null});
+    transaction.update(profile,patch);
+    transaction.set(history,{createdAt,actor,action,message,until:patch.securityBlockUntil || null,riskId:""});
+  });
+}
+
+const SECURITY_SCREEN_LABELS = {exam:"Exam",practice:"Practice",review:"Answer review",result:"Results",bookmarks:"Bookmarks"};
+
+function securityCaptureReportHTML(events) {
+  const groups = securityCaptureGroups(events);
+  if (!groups.length) return "";
+  return groups.map(group => {
+    const set = group.set
+      ? `Set ${setNumber(group.set)} · ${GROUPS[groupFor(group.set)].label}`
+      : "Unknown set";
+    const questionRefs = [...group.questions].sort(([a],[b])=>a.localeCompare(b,"en",{numeric:true}));
+    const sources = [...group.screens].map(([screen,n])=>`${SECURITY_SCREEN_LABELS[screen]} ×${n}`).join(", ");
+    const methods = [...group.methods].map(([method,n])=>`${SECURITY_CAPTURE_METHODS[method]} ×${n}`).join(", ");
+    const coverage = questionRefs.length && group.total
+      ? (questionRefs.length >= group.total ? "All question positions represented" : "Some question positions represented")
+      : "";
+    return `<div class="dj-security-event"><b>${esc(set)}</b>
+      <p>${group.signals} capture signals · ${questionRefs.length}${group.total ? " / "+group.total : ""} distinct visible questions</p>
+      <p class="small muted">${esc(sources)} · ${esc(methods)}</p>
+      ${coverage ? `<p class="small">${coverage}</p>` : ""}
+      ${questionRefs.length ? `<p class="small">${questionRefs.map(([ref,n])=>esc(ref.replace(":"," Q").toUpperCase())+" ×"+n).join(", ")}</p>`
+        : "<p class=\"small muted\">No question was attributed to these signals.</p>"}</div>`;
+  }).join("");
+}
+
+function securityTimelineHTML(row,action) {
+  if (action) {
+    return `<article class="dj-security-event"><b>${esc(row.action.replaceAll("-"," "))}</b>
+      <span class="muted small"> · ${securityWhen(row.createdAt)}</span>
+      ${row.message ? `<p>${esc(row.message)}</p>` : ""}
+      ${row.until ? `<p>Until ${securityWhen(row.until)}</p>` : ""}</article>`;
+  }
+  const events = securityReportEvents(row.eventDetails);
+  const autoAction = {1:"Automatic warning",2:"Automatic 1-hour block",3:"Automatic 24-hour block"}[row.autoTier];
+  const riskWindows = securityFingerRiskWindows(events);
+  const highRisk = [...riskWindows.values()].some(count=>count>=3);
+  const fingers = events.filter(event=>(event?.kind === "menu" || event?.kind === "image") && event.threeFinger).map(event=>event.threeFinger)
+    .filter(item=>typeof item.screen === "string" && Object.hasOwn(SECURITY_SCREEN_LABELS,item.screen) &&
+      Number.isInteger(item.set) && defaultSets[item.set] &&
+      [item.bucketAt,item.count,item.totalMs,item.maxMs,item.interrupted].every(n=>Number.isSafeInteger(n) && n>=0) &&
+      item.count>0 && item.totalMs>=item.maxMs && item.interrupted<=item.count);
+  const duration = ms => (ms/1000).toFixed(2)+" s";
+  const fingersHTML = fingers.length ? `<div class="dj-security-event"><b>Three-finger touch summary</b>
+    ${fingers.map(item=>`<p class="small">${securityWhen(item.bucketAt)} · 10-second window · Set ${item.set} ·
+      ${SECURITY_SCREEN_LABELS[item.screen]} · ${item.count} touches · Total ${duration(item.totalMs)} ·
+      Longest ${duration(item.maxMs)}${item.interrupted ? " · "+item.interrupted+" interrupted" : ""}
+      ${(riskWindows.get(item.bucketAt) || 0)>=3 ? '<strong class="badge badge-danger">High risk</strong>' : ""}</p>`).join("")}</div>` : "";
+  return `<details class="dj-security-event"><summary>${securityWhen(row.createdAt)} · ${row.suspicious||0} suspicious · Risk ${row.points||0}${highRisk ? " · High risk (three-finger touches)" : ""} · ${events.length} signals${autoAction ? " · "+autoAction : ""}</summary>
+    <p class="small muted">Browser ${esc(row.browser || "Unavailable")} · Device ${esc(row.device || "Unavailable")}</p>
+    ${securityCaptureReportHTML(events)}
+    ${fingersHTML}
+    <ul>${events.filter(event => event && !event.threeFinger && typeof event.kind === "string" && Object.hasOwn(SECURITY_LABELS,event.kind) &&
+      typeof event.at === "number" && typeof event.place === "string").map(event =>
+      `<li>${securityWhen(event.at)} · ${securityCaptureData(event) ? SECURITY_CAPTURE_METHODS[event.capture.method] : SECURITY_LABELS[event.kind]}${event.place ? " · " + esc(event.place) : ""}</li>`).join("")}</ul></details>`;
+}
+
+async function securityOpenStudent(uid) {
+  const title = "Student security profile";
+  modal(title,`<div id="securityStudent">Loading activity…</div>`,[{label:"Close",cls:"btn-ghost"}]);
+  const root = $("securityStudent");
+  try {
+    const [snap,summary] = await Promise.all([getDocFromServer(doc(db,"users",uid)),getDocFromServer(securityActivityRef(uid))]);
+    if (!root.isConnected) return;
+    if (!snap.exists()) { root.textContent = "Student account unavailable."; return; }
+    const profile = snap.data();
+    const stats = summary.data() || {};
+    const until = securityEffectiveUntil(profile,stats);
+    const hourPoints = stats.hourKey === securityHourKey(Date.now()) ? Number(stats.hourPoints)||0 : 0;
+    root.innerHTML = `<div class="dj-security">
+      <h4>${esc(profile.name || profile.email || securityCode(uid))}</h4>
+      <p class="muted small">${esc(profile.email || "")} · ${securityCode(uid)}</p>
+      <p>${profile.status === "blocked" ? "Permanently blocked" : until > Date.now() ?
+        "Restricted until " + securityWhen(until) : "Active"}</p>
+      <p class="small">Warnings ${profile.securityWarningCount||0} · Copy attempts ${stats.copyCount||0} ·
+        Suspicious activities ${stats.totalSuspicious||0} · Latest risk ${securityRisk(stats)}</p>
+      <p class="small">This hour: ${hourPoints} risk points</p>
+      ${stats.autoWarningAt ? `<p class="small">Latest automatic warning: ${securityWhen(stats.autoWarningAt)}</p>` : ""}
+      <p class="muted small">Times are shown in Nepal time. Browser and device details appear in activity reports. IP unavailable.</p>
+      <form id="securityStudentForm" class="dj-security">
+        <label>Action<select class="input" name="action">
+          <option value="warning">Send warning</option><option value="temporary-block">Temporary block</option>
+          <option value="permanent-block">Permanent block</option><option value="unblock">Unblock student</option>
+          <option value="reset-warnings">Reset warning count</option></select></label>
+        <div id="securityDuration" hidden><label>Duration<select class="input" name="duration">
+          <option value="30">30 minutes</option><option value="60">1 hour</option><option value="1440">24 hours</option>
+          <option value="custom">Custom</option></select></label>
+          <label id="securityCustom" hidden>Custom minutes (1–43,200)<input class="input" name="minutes" type="number" min="1" max="43200" value="30"></label></div>
+        <label>Message or reason<textarea class="input" name="reason" maxlength="240" rows="2"></textarea></label>
+        <button class="btn btn-primary btn-sm" type="submit">Apply action</button>
+      </form>
+      <p id="securityStudentStatus" class="muted small" role="status"></p>
+      <h4 class="mt-2">Warnings and admin actions</h4><div id="securityActionHistory"></div>
+      <button class="btn btn-ghost btn-sm" id="securityMoreActions">Load action history</button>
+      <h4 class="mt-2">Capture signals in loaded history</h4>
+      <p class="small muted">Question counts show the cards visible when the browser received a signal. Screenshot confirmation and detection accuracy are unavailable.</p>
+      <div id="securityCaptureTotals"></div>
+      <div class="flex-between mt-2"><h4>Student activity timeline</h4>
+        <button type="button" id="securityRefreshStudent" class="btn btn-ghost btn-sm">Refresh activity</button></div><div id="securityTimeline"></div>
+      <button class="btn btn-ghost btn-sm" id="securityMoreEvents">Load activity history</button></div>`;
+    const form = $("securityStudentForm");
+    const duration = $("securityDuration");
+    const custom = $("securityCustom");
+    const status = $("securityStudentStatus");
+    $("securityRefreshStudent").onclick = () => securityOpenStudent(uid);
+    form.elements.action.onchange = () => { duration.hidden = form.elements.action.value !== "temporary-block"; };
+    form.elements.duration.onchange = () => { custom.hidden = form.elements.duration.value !== "custom"; };
+    form.onsubmit = async event => {
+      event.preventDefault();
+      const action = form.elements.action.value;
+      const message = form.elements.reason.value.trim();
+      const minutes = Number(form.elements.duration.value === "custom" ? form.elements.minutes.value : form.elements.duration.value);
+      if (action === "warning" && !message) { status.textContent = "Enter a warning message."; return; }
+      if (action === "temporary-block" && (!Number.isInteger(minutes) || minutes < 1 || minutes > 43200)) {
+        status.textContent = "Enter a duration between 1 and 43,200 minutes."; return;
+      }
+      const save = form.querySelector("button");
+      save.disabled = true;
+      try {
+        await securityAction(uid,action,message,minutes);
+        clearStudentPages();
+        if (adminTab === "students") void loadStudents();
+        securityAdminPanel?.refresh();
+        if (root.isConnected) void securityOpenStudent(uid);
+        toast("Security action saved","ok");
+      } catch (error) { status.textContent = error.message; }
+      finally { save.disabled = false; }
+    };
+    securityLoadHistory(securityActions(uid),$("securityActionHistory"),$("securityMoreActions"),true);
+    securityLoadHistory(collection(securityActivityRef(uid),"events"),$("securityTimeline"),$("securityMoreEvents"),false,$("securityCaptureTotals"));
+  } catch (error) { root.textContent = error.message; }
+}
+
+function securityLoadHistory(source,root,button,actions,captureTotals) {
+  let cursor;
+  const observedCaptures = [];
+  button.onclick = async () => {
+    button.disabled = true;
+    try {
+      const page = await getDocsFromServer(query(source,orderBy("createdAt","desc"),...(cursor ? [startAfter(cursor)] : []),limit(20)));
+      if (!root.isConnected) return;
+      if (!cursor) root.textContent = page.empty ? "No history yet." : "";
+      for (const item of page.docs) {
+        const report = item.data();
+        root.insertAdjacentHTML("beforeend",securityTimelineHTML(report,actions));
+        if (captureTotals) observedCaptures.push(...securityReportEvents(report.eventDetails).filter(securityCaptureData));
+      }
+      if (captureTotals) captureTotals.innerHTML = securityCaptureReportHTML(observedCaptures) || "<p>No capture signals in the loaded reports.</p>";
+      cursor = page.docs.at(-1) || cursor;
+      button.textContent = "Load older entries";
+      button.hidden = page.size < 20;
+      button.disabled = false;
+    } catch (error) { button.textContent = "Retry history"; button.disabled = false; if (!cursor) root.textContent = error.message; }
+  };
+  void button.onclick();
 }
 
 /* ============ INIT ============ */
