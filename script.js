@@ -608,7 +608,10 @@ function normalizeRow(r) {
   if ("marks" in row) row.marks=clean(row.marks) || null;
   if ("explanation" in row) row.explanation=clean(row.explanation);
   if(row.image && !/^(https?:|data:|scene:|photos\/)/.test(row.image)) row.image="photos/"+row.image;
-  if(row.audio && !/^(https?:|tts:|audio\/)/.test(row.audio)) row.audio="audio/"+row.audio;
+  if(row.audio && !/^(?:https?:|\/\/|tts:|data:|blob:)/i.test(row.audio)) {
+    row.audio = row.audio.replace(/^\/+/, "");
+    if (!row.audio.startsWith("audio/")) row.audio = "audio/" + row.audio;
+  }
   return row;
 }
 
@@ -1254,7 +1257,7 @@ function renderReview() {
             <div style="font-size:11px;font-weight:800;color:var(--muted);margin-bottom:6px">Q${it.idx + 1}${it.yourAns == null ? " · not answered" : ""}</div>
             <div class="q-text">${esc(it.q)}</div>${it.p ? `<div class="passage">${passageHTML(it.p)}</div>` : ""}
             ${it.img ? `<img src="${esc(it.img)}" loading="lazy" style="width:100%;border-radius:10px;margin-bottom:8px" onerror="this.style.display='none'">` : ""}
-            ${it.au && !it.au.startsWith("tts:") ? `<audio controls preload="none" src="${esc(resolveUrl(it.au))}"></audio>` : ""}
+            ${it.au && !it.au.startsWith("tts:") ? nativeAudioMarkup(it.au) : ""}
             
             ${(it.o || []).map((txt, i) => {
               if (i === 3 && !txt) return "";
@@ -1821,7 +1824,7 @@ async function beginExam(setIdx, force = false) {
       const set = examSet(idx, rows);
       set.sections = set.sections.filter(section => section.questions.length);
       if (!set.sections.length) throw new Error("This set has no questions.");
-      void warmAsset(set.sections[0].questions[0].img,false,"high");
+      void warmAsset(set.sections[0].questions[0].img,"high");
       const sections = structuredClone(set.sections);
       state.exam = {set,setIdx,sections,attemptId:uuid(),si:0,qi:0,left:set.duration*60,paused:false,
         answeredCount:0,maxReachable:0,startedAt:Date.now()};
@@ -2166,37 +2169,152 @@ async function saveResultToDb(result) {
     loadedViews.delete(`${uid}:leaderboard:${groupFor(result.setIdx)}`);
   });
 }
+let audioPlayer;
+
+function audioSources(source) {
+  const url = resolveUrl(source);
+  const pages = REPO_BASE + "audio/";
+  const raw = "https://raw.githubusercontent.com/deepakrajpant/Info/main/audio/";
+  if (url.startsWith(pages)) return [url, raw + url.slice(pages.length)];
+  if (url.startsWith(raw)) return [pages + url.slice(raw.length), url];
+  return [url];
+}
+
+function nativeAudioMarkup(source) {
+  const sources = audioSources(source);
+  return '<audio controls preload="none">' +
+    sources.map(url => '<source src="' + esc(url) + '">').join("") +
+    '</audio>';
+}
+
 function stopAudio() {
-  if (state._audio) { try { state._audio.pause(); } catch {} state._audio = null; }
+  const playback = state._audio;
+  state._audio = null;
+  if (playback) {
+    clearTimeout(playback.timer);
+    const a = playback.player;
+    a.onerror = a.onplaying = a.ontimeupdate = a.onloadedmetadata =
+      a.onpause = a.onplay = a.onended = null;
+    a.pause();
+    a.removeAttribute("src");
+    a.load();
+  }
   if ("speechSynthesis" in window) speechSynthesis.cancel();
 }
-async function playAudio(q) {
- if(!q?.au) return;
- const unlimited=!!state.practice;
- if(state._audio && state._audio.src===resolveUrl(q.au) && !state._audio.ended){
-  if(state._audio.paused) await state._audio.play().catch(()=>toast("Audio playback failed","err"));
-  else state._audio.pause();
-  return;
- }
- if(!unlimited && (q.played||0)>=MAX_PLAYS) return toast("Audio playback limit reached","warn");
- stopAudio();
- if(q.au.startsWith("tts:")) {
-  if(!("speechSynthesis" in window)) return toast("Speech is not supported","err");
-  const u=new SpeechSynthesisUtterance(q.au.slice(4));u.lang="ja-JP";u.rate=.85;
-  u.onstart=()=>{q.played=(q.played||0)+1;if(state.exam)saveExamState(state.exam);};speechSynthesis.speak(u);return;
- }
- const a=state._audio=new Audio(resolveUrl(q.au));
- let counted=false;
- a.onplaying=()=>{if(!counted){q.played=(q.played||0)+1;counted=true;} if(state.exam) saveExamState(state.exam);};
- const update=()=>{
-  if($("playBtn")) $("playBtn").textContent=a.paused?"Play":"Pause";
-  if($("audioTime")) $("audioTime").textContent=`${audioClock(a.currentTime)} / ${audioClock(a.duration)}`;
-  if($("audioProgress")) $("audioProgress").value=isFinite(a.duration)?a.currentTime/a.duration*100:0;
-  if($("audioLeft")) $("audioLeft").textContent=unlimited?"Unlimited practice":`${Math.max(0,MAX_PLAYS-(q.played||0))} plays left`;
- };
- a.ontimeupdate=a.onloadedmetadata=a.onpause=a.onplay=a.onended=update;
- a.onerror=()=>{toast("Audio unavailable. Check the file path or connection.","err");update();};
- await a.play().catch(()=>toast("Unable to play audio. Please retry.","err"));update();
+
+function updateAudioUI(playback) {
+  if (state._audio !== playback) return;
+  const {player: a, question, unlimited, offset} = playback;
+  const time = playback.failed ? offset : a.currentTime;
+  const button = $("playBtn"), clock = $("audioTime"), progress = $("audioProgress"), left = $("audioLeft");
+  if (button) button.textContent = a.paused || playback.failed ? "Play" : "Pause";
+  if (clock) clock.textContent = audioClock(time) + " / " + audioClock(a.duration);
+  if (progress) progress.value = Number.isFinite(a.duration) && a.duration > 0 ? time / a.duration * 100 : 0;
+  if (left) left.textContent = unlimited ? "Unlimited practice" :
+    Math.max(0, MAX_PLAYS - (question.played || 0)) + " plays left";
+}
+
+function startAudio(playback, changeSource = false) {
+  const {player: a, sources} = playback;
+  const attempt = ++playback.attempt;
+  const isCurrent = () => state._audio === playback && playback.attempt === attempt;
+  clearTimeout(playback.timer);
+
+  const recover = () => {
+    if (!isCurrent()) return;
+    clearTimeout(playback.timer);
+    if (Number.isFinite(a.currentTime) && a.currentTime > 0) playback.offset = a.currentTime;
+    if (playback.index + 1 < sources.length) {
+      playback.index++;
+      startAudio(playback, true);
+      return;
+    }
+    playback.attempt++;
+    playback.failed = true;
+    a.pause();
+    updateAudioUI(playback);
+    toast("Audio could not load. Check your connection and tap Play to try again.", "err");
+  };
+
+  a.onerror = recover;
+  a.onplaying = () => {
+    if (!isCurrent()) return;
+    clearTimeout(playback.timer);
+    if (!playback.counted) {
+      playback.question.played = (playback.question.played || 0) + 1;
+      playback.counted = true;
+      if (state.exam) saveExamState(state.exam);
+    }
+    updateAudioUI(playback);
+  };
+  if (changeSource) {
+    playback.failed = false;
+    a.onloadedmetadata = () => {
+      if (state._audio !== playback) return;
+      if (playback.offset > 0 && (!Number.isFinite(a.duration) || playback.offset < a.duration)) {
+        try { a.currentTime = playback.offset; } catch {}
+      }
+      updateAudioUI(playback);
+    };
+    a.src = sources[playback.index];
+  }
+
+  playback.timer = setTimeout(recover, 15000);
+  // Keep the first play() call inside the original Play tap for mobile browsers.
+  a.play()?.catch(error => {
+    if (!isCurrent()) return;
+    if (error.name === "NotAllowedError") {
+      clearTimeout(playback.timer);
+      updateAudioUI(playback);
+      toast("Tap Play to start the audio.", "warn");
+      return;
+    }
+    recover();
+  });
+}
+
+function playAudio(q) {
+  if (!q?.au) return;
+  const current = state._audio;
+  if (current?.question === q && !current.player.ended) {
+    if (current.failed) {
+      current.index = 0;
+      startAudio(current, true);
+    } else if (current.player.paused) {
+      startAudio(current);
+    } else {
+      current.attempt++;
+      clearTimeout(current.timer);
+      current.player.pause();
+      updateAudioUI(current);
+    }
+    return;
+  }
+
+  const unlimited = !!state.practice;
+  if (!unlimited && (q.played || 0) >= MAX_PLAYS) return toast("Audio playback limit reached", "warn");
+  stopAudio();
+  if (q.au.startsWith("tts:")) {
+    if (!("speechSynthesis" in window)) return toast("Speech is not supported", "err");
+    const u = new SpeechSynthesisUtterance(q.au.slice(4));
+    u.lang = "ja-JP";
+    u.rate = .85;
+    u.onstart = () => { q.played = (q.played || 0) + 1; if (state.exam) saveExamState(state.exam); };
+    speechSynthesis.speak(u);
+    return;
+  }
+
+  if (!audioPlayer) {
+    audioPlayer = new Audio();
+    audioPlayer.preload = "none";
+  }
+  const playback = state._audio = {
+    player: audioPlayer, question: q, unlimited, sources: audioSources(q.au),
+    index: 0, offset: 0, attempt: 0, timer: null, counted: false, failed: false
+  };
+  audioPlayer.ontimeupdate = audioPlayer.onpause = audioPlayer.onplay =
+    audioPlayer.onended = () => updateAudioUI(playback);
+  startAudio(playback, true);
 }
 
 /* ============ PRACTICE ============ */
@@ -2222,7 +2340,7 @@ async function startPractice(sectionKey) {
     [pool[i], pool[j]] = [pool[j], pool[i]];
   }
   const picked = pool.slice(0, Math.min(10, pool.length));
-  void warmAsset(picked[0].img,false,"high");
+  void warmAsset(picked[0].img,"high");
   const meta = SECTIONS.find(s => s.key === sectionKey);
   state.practice = {
     sections: [{ key: meta.key, name: meta.name, short: meta.short, marks: meta.marks,
@@ -3198,7 +3316,7 @@ function hasPremium(){return !!state.user && !securityIsBlocked(state.profile) &
 
 function audioClock(sec){return Number.isFinite(sec)?`${pad(Math.floor(sec/60))}:${pad(Math.floor(sec%60))}`:"00:00";}
 function mediaMarkup(q){return `<div class="media fixed-media">${q.img?`<div class="image-slot"><img src="${esc(resolveUrl(q.img))}" alt="Question illustration" decoding="async" fetchpriority="high" data-question-img><span class="image-error" hidden>Image unavailable</span><button type="button" class="image-zoom" aria-label="Zoom in image" data-image-zoom>⊕</button></div>`:""}${q.au?`<div class="audio-row" id="audRow"><button class="play-btn" id="playBtn" aria-label="Play or pause audio">Play</button><div class="audio-details"><span id="audioTime">00:00 / 00:00</span><progress id="audioProgress" value="0" max="100" aria-label="Audio progress"></progress><small id="audioLeft">${state.practice?"Unlimited practice":Math.max(0,MAX_PLAYS-(q.played||0))+" plays left"}</small></div></div>`:""}</div>`;}
-function previewMedia(q){return `${q.img?`<div class="image-slot"><img src="${esc(resolveUrl(q.img))}" alt="Question illustration" loading="lazy" data-question-img><span class="image-error" hidden>Image unavailable</span><button type="button" class="image-zoom" aria-label="Zoom in image" data-image-zoom>⊕</button></div>`:""}${q.au? q.au.startsWith("tts:")?"<p>Japanese speech audio</p>":`<audio controls preload="none" src="${esc(resolveUrl(q.au))}"></audio>`:""}`;}
+function previewMedia(q){return `${q.img?`<div class="image-slot"><img src="${esc(resolveUrl(q.img))}" alt="Question illustration" loading="lazy" data-question-img><span class="image-error" hidden>Image unavailable</span><button type="button" class="image-zoom" aria-label="Zoom in image" data-image-zoom>⊕</button></div>`:""}${q.au? q.au.startsWith("tts:")?"<p>Japanese speech audio</p>":nativeAudioMarkup(q.au):""}`;}
 
 function openQuestionReport() {
   const exam = state.practice || state.exam;
@@ -3251,26 +3369,24 @@ function bindMedia(){
 }
 
 const mediaJobs=new Map(),heldMedia=new Map();
-function warmAsset(source,isAudio=false,priority="low"){
+function warmAsset(source,priority="low"){
  const url=resolveUrl(source);if(!url||/^(tts:|scene:)/.test(url))return Promise.resolve(true);
  if(Date.now()-(warmMedia.get(url)||0)<300000)return Promise.resolve(true);
  if(mediaJobs.has(url))return mediaJobs.get(url);
  const job=new Promise(resolve=>{
-  const el=isAudio?new Audio():new Image();heldMedia.set(url,el);
+  const el=new Image();heldMedia.set(url,el);
   let done=false;
-  const finish=ok=>{if(done)return;done=true;clearTimeout(timer);el.onload=el.onerror=el.oncanplaythrough=el.onloadeddata=null;if(ok)warmMedia.set(url,Date.now());else heldMedia.delete(url);resolve(ok);};
+  const finish=ok=>{if(done)return;done=true;clearTimeout(timer);el.onload=el.onerror=null;if(ok)warmMedia.set(url,Date.now());else heldMedia.delete(url);resolve(ok);};
   const timer=setTimeout(()=>finish(false),10000);
   el.onerror=()=>finish(false);
-  if(isAudio){el.preload="auto";el.oncanplaythrough=el.onloadeddata=()=>finish(true);}
-  else {el.decoding="async";el.fetchPriority=priority;el.onload=()=>finish(true);}
-  el.src=url;if(isAudio)el.load();
+  el.decoding="async";el.fetchPriority=priority;el.onload=()=>finish(true);
+  el.src=url;
  });mediaJobs.set(url,job);job.finally(()=>mediaJobs.delete(url));return job;
 }
-function warmQuestion(q,priority="low"){return Promise.all([warmAsset(q.img,false,priority),warmAsset(q.au,true,priority)]);}
 function prefetchUpcoming(){
  const ex=state.practice||state.exam;if(!ex)return;
  const upcoming=ex.sections.flatMap((s,i)=>i<ex.si?[]:i===ex.si?s.questions.slice(ex.qi+1):s.questions).slice(0,3);
- upcoming.forEach(q=>void warmQuestion(q));
+ upcoming.forEach(q=>void warmAsset(q.img));
 }
 
 function openImageZoom(src,card){
