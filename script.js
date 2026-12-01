@@ -2171,15 +2171,91 @@ async function saveResultToDb(result) {
 }
 let audioPlayer;
 
+const PAGE_AUDIO = REPO_BASE + "audio/";
+const RAW_AUDIO = "https://raw.githubusercontent.com/deepakrajpant/Info/main/audio/";
+const SITE_AUDIO = "https://drpant.com.np/audio/";
+const MAX_AUDIO_BYTES = 12 * 1024 * 1024;
+
 function audioSources(source) {
   const url = resolveUrl(source);
-  const pages = REPO_BASE + "audio/";
-  const raw = "https://raw.githubusercontent.com/deepakrajpant/Info/main/audio/";
-  if (url.startsWith(pages)) return [url, raw + url.slice(pages.length)];
-  if (url.startsWith(raw)) return [pages + url.slice(raw.length), url];
-  return [url];
+  const base = [PAGE_AUDIO, RAW_AUDIO, SITE_AUDIO].find(prefix => url.startsWith(prefix));
+  if (!base) return [url];
+  const path = url.slice(base.length);
+  const primary = location.origin === "https://drpant.com.np" ? SITE_AUDIO : PAGE_AUDIO;
+  return [primary + path, RAW_AUDIO + path];
 }
 
+function shouldPrepareAudio(sources) {
+  const appleMobile = /iPhone|iPad|iPod/.test(navigator.userAgent) ||
+    (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+  return appleMobile && sources.some(url => url.startsWith(RAW_AUDIO) && /\.mp3(?:[?#]|$)/i.test(url));
+}
+
+function detectedAudioType(bytes, declaredType) {
+  const tag = (position, value) => [...value].every((letter, index) =>
+    bytes[position + index] === letter.charCodeAt(0));
+  if (tag(4, "ftyp")) return "audio/mp4";
+  if (tag(0, "ID3") || (bytes[0] === 0xff && (bytes[1] & 0xe6) === 0xe2)) return "audio/mpeg";
+  if (tag(0, "RIFF") && tag(8, "WAVE")) return "audio/wav";
+  if (tag(0, "OggS")) return "audio/ogg";
+  if (tag(0, "fLaC")) return "audio/flac";
+  const type = (declaredType || "").split(";")[0].toLowerCase().trim();
+  return type.startsWith("audio/") ? type : "";
+}
+
+async function fetchPlayableAudio(sources, signal) {
+  for (const url of sources) {
+    if (signal.aborted) break;
+    if (!/^https?:\/\//i.test(url)) continue;
+    const request = new AbortController();
+    const abort = () => request.abort();
+    signal.addEventListener("abort", abort, {once: true});
+    const timer = setTimeout(abort, 10000);
+    try {
+      const response = await fetch(url, {signal: request.signal});
+      if (!response.ok || response.status === 206 ||
+          Number(response.headers.get("Content-Length")) > MAX_AUDIO_BYTES) continue;
+      const file = await response.blob();
+      if (!file.size || file.size > MAX_AUDIO_BYTES) continue;
+      const head = new Uint8Array(await file.slice(0, 12).arrayBuffer());
+      const type = detectedAudioType(head, file.type);
+      if (type) return file.slice(0, file.size, type);
+    } catch {
+      // A blocked or unavailable host can still have a working mirror.
+    } finally {
+      clearTimeout(timer);
+      signal.removeEventListener("abort", abort);
+    }
+  }
+  return null;
+}
+
+function prepareAudio(playback) {
+  const controller = new AbortController();
+  playback.download = controller;
+  playback.triedPrepared = true;
+  updateAudioUI(playback);
+  void fetchPlayableAudio(playback.sources, controller.signal).then(file => {
+    if (state._audio !== playback || controller.signal.aborted) return;
+    playback.download = null;
+    if (file) {
+      playback.blobUrl = URL.createObjectURL(file);
+      startAudio(playback, playback.blobUrl);
+    } else if (!playback.triedDirect) {
+      startAudio(playback, playback.sources[0]);
+    } else {
+      failAudio(playback);
+    }
+  });
+}
+
+function failAudio(playback) {
+  playback.attempt++;
+  playback.failed = true;
+  playback.player.pause();
+  updateAudioUI(playback);
+  toast("Audio could not load. Check your connection and tap Play to try again.", "err");
+}
 function nativeAudioMarkup(source) {
   const sources = audioSources(source);
   return '<audio controls preload="none">' +
@@ -2192,12 +2268,14 @@ function stopAudio() {
   state._audio = null;
   if (playback) {
     clearTimeout(playback.timer);
+    playback.download?.abort();
     const a = playback.player;
     a.onerror = a.onplaying = a.ontimeupdate = a.onloadedmetadata =
       a.onpause = a.onplay = a.onended = null;
     a.pause();
     a.removeAttribute("src");
     a.load();
+    if (playback.blobUrl) URL.revokeObjectURL(playback.blobUrl);
   }
   if ("speechSynthesis" in window) speechSynthesis.cancel();
 }
@@ -2207,14 +2285,15 @@ function updateAudioUI(playback) {
   const {player: a, question, unlimited, offset} = playback;
   const time = playback.failed ? offset : a.currentTime;
   const button = $("playBtn"), clock = $("audioTime"), progress = $("audioProgress"), left = $("audioLeft");
-  if (button) button.textContent = a.paused || playback.failed ? "Play" : "Pause";
+  if (button) button.textContent = playback.download ? "Loading…" :
+    a.paused || playback.failed ? "Play" : "Pause";
   if (clock) clock.textContent = audioClock(time) + " / " + audioClock(a.duration);
   if (progress) progress.value = Number.isFinite(a.duration) && a.duration > 0 ? time / a.duration * 100 : 0;
   if (left) left.textContent = unlimited ? "Unlimited practice" :
     Math.max(0, MAX_PLAYS - (question.played || 0)) + " plays left";
 }
 
-function startAudio(playback, changeSource = false) {
+function startAudio(playback, source) {
   const {player: a, sources} = playback;
   const attempt = ++playback.attempt;
   const isCurrent = () => state._audio === playback && playback.attempt === attempt;
@@ -2224,16 +2303,28 @@ function startAudio(playback, changeSource = false) {
     if (!isCurrent()) return;
     clearTimeout(playback.timer);
     if (Number.isFinite(a.currentTime) && a.currentTime > 0) playback.offset = a.currentTime;
-    if (playback.index + 1 < sources.length) {
-      playback.index++;
-      startAudio(playback, true);
-      return;
+    if (playback.blobUrl && a.src === playback.blobUrl) {
+      a.removeAttribute("src");
+      a.load();
+      URL.revokeObjectURL(playback.blobUrl);
+      playback.blobUrl = null;
+      if (!playback.triedDirect) {
+        startAudio(playback, sources[0]);
+        return;
+      }
+    } else {
+      if (playback.index + 1 < sources.length) {
+        startAudio(playback, sources[++playback.index]);
+        return;
+      }
+      if (!playback.triedPrepared) {
+        playback.attempt++;
+        a.pause();
+        prepareAudio(playback);
+        return;
+      }
     }
-    playback.attempt++;
-    playback.failed = true;
-    a.pause();
-    updateAudioUI(playback);
-    toast("Audio could not load. Check your connection and tap Play to try again.", "err");
+    failAudio(playback);
   };
 
   a.onerror = recover;
@@ -2247,7 +2338,8 @@ function startAudio(playback, changeSource = false) {
     }
     updateAudioUI(playback);
   };
-  if (changeSource) {
+  if (source) {
+    if (source !== playback.blobUrl) playback.triedDirect = true;
     playback.failed = false;
     a.onloadedmetadata = () => {
       if (state._audio !== playback) return;
@@ -2256,7 +2348,7 @@ function startAudio(playback, changeSource = false) {
       }
       updateAudioUI(playback);
     };
-    a.src = sources[playback.index];
+    a.src = source;
   }
 
   playback.timer = setTimeout(recover, 15000);
@@ -2266,7 +2358,7 @@ function startAudio(playback, changeSource = false) {
     if (error.name === "NotAllowedError") {
       clearTimeout(playback.timer);
       updateAudioUI(playback);
-      toast("Tap Play to start the audio.", "warn");
+      toast("Audio ready. Tap Play to start it.", "warn");
       return;
     }
     recover();
@@ -2277,9 +2369,12 @@ function playAudio(q) {
   if (!q?.au) return;
   const current = state._audio;
   if (current?.question === q && !current.player.ended) {
+    if (current.download) return;
     if (current.failed) {
       current.index = 0;
-      startAudio(current, true);
+      current.failed = false;
+      current.triedDirect = current.triedPrepared = false;
+      beginAudio(current);
     } else if (current.player.paused) {
       startAudio(current);
     } else {
@@ -2310,11 +2405,20 @@ function playAudio(q) {
   }
   const playback = state._audio = {
     player: audioPlayer, question: q, unlimited, sources: audioSources(q.au),
-    index: 0, offset: 0, attempt: 0, timer: null, counted: false, failed: false
+    index: 0, offset: 0, attempt: 0, timer: null, counted: false, failed: false,
+    triedPrepared: false, triedDirect: false, download: null, blobUrl: null
   };
   audioPlayer.ontimeupdate = audioPlayer.onpause = audioPlayer.onplay =
     audioPlayer.onended = () => updateAudioUI(playback);
-  startAudio(playback, true);
+  beginAudio(playback);
+}
+
+function beginAudio(playback) {
+  if (shouldPrepareAudio(playback.sources)) {
+    prepareAudio(playback);
+  } else {
+    startAudio(playback, playback.sources[0]);
+  }
 }
 
 /* ============ PRACTICE ============ */
