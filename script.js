@@ -1,6 +1,6 @@
 /* ============================================================
    Dream Japan — JFT Mock Test (3-file SPA)
-   v4.5.0 — latest results, average leaderboard, and admin question reports
+   v6.5.0 — additive static / Firestore update
    ============================================================ */
 import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-app.js";
 import {
@@ -9,11 +9,21 @@ import {
   createUserWithEmailAndPassword, sendPasswordResetEmail, sendEmailVerification
 } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-auth.js";
 import {
-  getFirestore, doc, getDoc, setDoc, updateDoc,
-  collection, query, where, getDocs, addDoc, serverTimestamp, getDocFromServer, orderBy, limit, startAfter, runTransaction, deleteDoc, writeBatch, getCountFromServer, onSnapshot, increment, getAggregateFromServer, sum, getDocsFromServer
+  getFirestore, doc, getDoc, setDoc as firebase_setDoc, updateDoc as firebase_updateDoc,
+  collection, query, where, getDocs, addDoc as firebase_addDoc, serverTimestamp, getDocFromServer, orderBy, limit, startAfter, runTransaction as firebase_runTransaction, deleteDoc as firebase_deleteDoc, writeBatch as firebase_writeBatch, getCountFromServer, onSnapshot, increment, getAggregateFromServer, sum, getDocsFromServer, documentId
 } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-firestore.js";
 
 
+
+
+
+// GitHub Pages repositories share an origin. Keep staging state/auth separate.
+const DJ_EXISTING_PRODUCTION=(location.origin==='https://deepakrajpant.github.io'&&/^\/Info(?:\/|$)/.test(location.pathname))||location.origin==='https://drpant.com.np';
+const DJ_DIRECTORY=location.pathname.endsWith('/')?location.pathname:location.pathname.slice(0,location.pathname.lastIndexOf('/')+1);
+const DJ_STORAGE_SCOPE=DJ_EXISTING_PRODUCTION?'':'dj_scope_'+encodeURIComponent(DJ_DIRECTORY)+':';
+const DJ_AUTH_APP=DJ_EXISTING_PRODUCTION?'[DEFAULT]':'dj-staging-'+Array.from(DJ_DIRECTORY).reduce((h,c)=>Math.imul(h^c.charCodeAt(0),16777619)>>>0,2166136261).toString(16);
+const djLocalStorage={getItem:k=>window.localStorage.getItem(k==='dj_device_v2'?k:DJ_STORAGE_SCOPE+k),setItem:(k,v)=>window.localStorage.setItem(k==='dj_device_v2'?k:DJ_STORAGE_SCOPE+k,v),removeItem:k=>window.localStorage.removeItem(k==='dj_device_v2'?k:DJ_STORAGE_SCOPE+k)};
+const djSessionStorage={getItem:k=>window.sessionStorage.getItem(DJ_STORAGE_SCOPE+k),setItem:(k,v)=>window.sessionStorage.setItem(DJ_STORAGE_SCOPE+k,v),removeItem:k=>window.sessionStorage.removeItem(DJ_STORAGE_SCOPE+k)};
 
 /* ============ CONFIG ============ */
 const FIREBASE_CONFIG = {
@@ -90,7 +100,7 @@ const PUBLIC_CACHE_TTL = 5 * 60 * 1000;
 function publicStore() {
   if (!("indexedDB" in window)) return Promise.resolve(null);
   return new Promise(resolve => {
-    const request = indexedDB.open("dj_public_metadata", 1);
+    const request = indexedDB.open("dj_public_metadata"+DJ_STORAGE_SCOPE, 1);
     request.onupgradeneeded = () => request.result.createObjectStore("settings");
     request.onsuccess = () => resolve(request.result);
     request.onerror = request.onblocked = () => resolve(null);
@@ -145,7 +155,7 @@ function comingSoon() {
   modal("Coming Soon!", "<p>This mock test will be available soon. Please stay tuned.</p>");
 }
 
-const app  = initializeApp(FIREBASE_CONFIG);
+const app  = initializeApp(FIREBASE_CONFIG,DJ_AUTH_APP);
 const auth = getAuth(app);
 const db   = getFirestore(app);
 const provider = new GoogleAuthProvider();
@@ -219,7 +229,7 @@ const pad = n => String(n).padStart(2, "0");
 
 let _toastTimer;
 function toast(msg, type="") {
-  const t = $("toast"); t.textContent = msg; t.className = "toast show" + (type ? " " + type : "");
+  const t = $("toast"); t.textContent = msg;const icon=document.createElement("img");icon.src="./icons/icon-512.png";icon.alt="Dream Japan";icon.width=38;icon.height=38;icon.style.cssText="display:block;margin:0 auto 12px;border-radius:10px";t.prepend(icon);t.setAttribute("role",type==="err"||type==="warn"?"alert":"status"); t.className = "toast show" + (type ? " " + type : "");
   clearTimeout(_toastTimer); _toastTimer = setTimeout(() => t.classList.remove("show"), 3000);
 }
 function modal(title, bodyHTML, buttons) {
@@ -239,7 +249,7 @@ function modal(title, bodyHTML, buttons) {
   });
   bindFastButtons(m);
 }
-function closeModal() { $("modal").classList.remove("show"); }
+function closeModal() { $("modal").querySelectorAll("audio").forEach(a=>a.pause()); $("modal").classList.remove("show"); }
 
 function fmtDate(ts) {
   if (!ts) return "—";
@@ -272,15 +282,15 @@ function sceneData(kind) {
   const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 360 200"><rect width="360" height="200" fill="${sky}"/>${x}<rect y="165" width="360" height="35" fill="#5d8a4e"/><polygon points="170,165 215,95 260,165" fill="#c94536"/></svg>`;
   return "data:image/svg+xml;utf8," + encodeURIComponent(svg);
 }
-const LOGO_SVG = `<svg viewBox="0 0 24 24"><path d="M12 4L20 19H4L12 4Z" fill="#fff" stroke="#fff" stroke-width="2" stroke-linejoin="round"/></svg>`;
+const LOGO_SVG = `<img class="app-brand-image" src="./icons/icon-512.png" alt="Dream Japan">`;
 
 /* ============ LOCALSTORAGE CACHES (new) ============ */
 function saveProfileCache(uid, profile) {
-  try { localStorage.setItem(PROFILE_CACHE_KEY, JSON.stringify({ uid, profile, ts: Date.now() })); } catch {}
+  try { djLocalStorage.setItem(PROFILE_CACHE_KEY, JSON.stringify({ uid, profile, ts: Date.now() })); } catch {}
 }
 function loadProfileCache(uid) {
   try {
-    const raw = localStorage.getItem(PROFILE_CACHE_KEY);
+    const raw = djLocalStorage.getItem(PROFILE_CACHE_KEY);
     if (!raw) return null;
     const c = JSON.parse(raw);
     if (!c || c.uid !== uid) return null;
@@ -288,14 +298,14 @@ function loadProfileCache(uid) {
     return c.profile;
   } catch { return null; }
 }
-function clearProfileCache() { try { localStorage.removeItem(PROFILE_CACHE_KEY); } catch {} }
+function clearProfileCache() { try { djLocalStorage.removeItem(PROFILE_CACHE_KEY); } catch {} }
 
 function savePlansCache(plans) {
-  try { localStorage.setItem(PLANS_CACHE_KEY, JSON.stringify({ ts: Date.now(), plans })); } catch {}
+  try { djLocalStorage.setItem(PLANS_CACHE_KEY, JSON.stringify({ ts: Date.now(), plans })); } catch {}
 }
 function loadPlansCache() {
   try {
-    const raw = localStorage.getItem(PLANS_CACHE_KEY);
+    const raw = djLocalStorage.getItem(PLANS_CACHE_KEY);
     if (!raw) return null;
     const c = JSON.parse(raw);
     if (!c || Date.now() - c.ts > PLANS_TTL) return null;
@@ -303,7 +313,7 @@ function loadPlansCache() {
   } catch { return null; }
 }
 
-function readLocalAttempts(uid){try{return JSON.parse(localStorage.getItem("dj_attempt_history_"+uid)||"[]");}catch{return [];}}
+function readLocalAttempts(uid){try{return JSON.parse(djLocalStorage.getItem("dj_attempt_history_"+uid)||"[]");}catch{return [];}}
 
 function resultTime(result) {
   return membershipUntil(result.submittedAt) || 0;
@@ -327,27 +337,27 @@ function latestBySet(rows) {
     ...latest, attemptCount: Math.max(legacy, count)
   }));
 }
-function saveLocalAttempts(){if(!state.user)return;try{localStorage.setItem("dj_attempt_history_"+state.user.uid,JSON.stringify(state.results.map(resultWithoutQuestions)));}catch{toast("Browser storage is full; keep this result open until cloud saving completes.","warn");}}
+function saveLocalAttempts(){if(!state.user)return;try{djLocalStorage.setItem("dj_attempt_history_"+state.user.uid,JSON.stringify(state.results.map(resultWithoutQuestions)));}catch{toast("Browser storage is full; keep this result open until cloud saving completes.","warn");}}
 function saveResultsCache(uid, results) {
-  try { localStorage.setItem(`${RESULTS_CACHE_KEY}_${uid}`, JSON.stringify({ ts: Date.now(), results })); } catch {}
+  try { djLocalStorage.setItem(`${RESULTS_CACHE_KEY}_${uid}`, JSON.stringify({ ts: Date.now(), results })); } catch {}
 }
-function loadResultsCache(uid) {
+function loadResultsCache(uid, allowStale = false) {
   try {
-    const raw = localStorage.getItem(`${RESULTS_CACHE_KEY}_${uid}`);
+    const raw = djLocalStorage.getItem(`${RESULTS_CACHE_KEY}_${uid}`);
     if (!raw) return null;
     const c = JSON.parse(raw);
-    if (!c || Date.now() - c.ts > RESULTS_TTL) return null;
+    if (!c || !Array.isArray(c.results) || !allowStale && Date.now() - c.ts > RESULTS_TTL) return null;
     return c.results;
   } catch { return null; }
 }
 function invalidateResultsCache(uid) {
-  try { localStorage.removeItem(`${RESULTS_CACHE_KEY}_${uid}`); } catch {}
+  try { djLocalStorage.removeItem(`${RESULTS_CACHE_KEY}_${uid}`); } catch {}
 }
 
 /* ============ EXAM LOCK ============ */
 function examLockKey(setIdx) { return `dj_exam_lock_${setIdx}`; }
 function readExamLock(setIdx) {
-  try { const raw = localStorage.getItem(examLockKey(setIdx)); return raw ? JSON.parse(raw) : null; } catch { return null; }
+  try { const raw = djLocalStorage.getItem(examLockKey(setIdx)); return raw ? JSON.parse(raw) : null; } catch { return null; }
 }
 function isExamLockedByOther(setIdx) {
   const lock = readExamLock(setIdx);
@@ -355,13 +365,13 @@ function isExamLockedByOther(setIdx) {
   return lock.tab !== TAB_ID && (Date.now() - lock.ts) < 90000;
 }
 function acquireExamLock(setIdx) {
-  try { localStorage.setItem(examLockKey(setIdx), JSON.stringify({ ts: Date.now(), tab: TAB_ID })); } catch {}
+  try { djLocalStorage.setItem(examLockKey(setIdx), JSON.stringify({ ts: Date.now(), tab: TAB_ID })); } catch {}
 }
 function refreshExamLock(setIdx) {
-  try { localStorage.setItem(examLockKey(setIdx), JSON.stringify({ ts: Date.now(), tab: TAB_ID })); } catch {}
+  try { djLocalStorage.setItem(examLockKey(setIdx), JSON.stringify({ ts: Date.now(), tab: TAB_ID })); } catch {}
 }
 function releaseExamLock(setIdx) {
-  try { const lock = readExamLock(setIdx); if (lock && lock.tab === TAB_ID) localStorage.removeItem(examLockKey(setIdx)); } catch {}
+  try { const lock = readExamLock(setIdx); if (lock && lock.tab === TAB_ID) djLocalStorage.removeItem(examLockKey(setIdx)); } catch {}
 }
 
 /* ============ HISTORY / ROUTER ============ */
@@ -501,7 +511,7 @@ async function signInGoogle() {
     if (["auth/popup-blocked","auth/popup-closed-by-user","auth/cancelled-popup-request",
          "auth/operation-not-supported-in-this-environment"].includes(e.code)) {
       try {
-        sessionStorage.setItem(REDIRECT_AFTER_KEY, location.hash || "#/home");
+        djSessionStorage.setItem(REDIRECT_AFTER_KEY, location.hash || "#/home");
         await signInWithRedirect(auth, provider);
       } catch (re) { toast(re.message, "err"); }
     } else { toast("Login failed: " + (e.code || e.message), "err"); }
@@ -540,17 +550,17 @@ async function logout() {
   stopAudio();
   clearProfileCache();clearExamState();clearResult();clearQCache();state.practice=null;
   if (state.user) invalidateResultsCache(state.user.uid);
-  try { localStorage.removeItem(LAST_LOGIN_KEY); } catch {}
+  try { djLocalStorage.removeItem(LAST_LOGIN_KEY); } catch {}
   await signOut(auth);
 }
 
 // FIX: throttle lastLogin writes to once per hour
 async function touchLastLogin(uid) {
   try {
-    const last = +localStorage.getItem(`${LAST_LOGIN_KEY}:${uid}`) || 0;
+    const last = +djLocalStorage.getItem(`${LAST_LOGIN_KEY}:${uid}`) || 0;
     if (Date.now() - last < 60 * 60 * 1000) return;
     await updateDoc(doc(db, "users", uid), { lastLogin: serverTimestamp() });
-    localStorage.setItem(`${LAST_LOGIN_KEY}:${uid}`, String(Date.now()));
+    djLocalStorage.setItem(`${LAST_LOGIN_KEY}:${uid}`, String(Date.now()));
   } catch {}
 }
 
@@ -568,7 +578,7 @@ async function createNewProfile(user) {
   profile.searchGrams = studentGrams(profile);
   try {
     await setDoc(doc(db, "users", user.uid), profile);
-    localStorage.setItem(`${LAST_LOGIN_KEY}:${user.uid}`, String(Date.now()));
+    djLocalStorage.setItem(`${LAST_LOGIN_KEY}:${user.uid}`, String(Date.now()));
   } catch (e) { throw e; }
   return { uid: user.uid, ...profile };
 }
@@ -591,8 +601,7 @@ async function ensureUserProfile(user) {
     return fresh;
   } catch (e) {
     // Offline or network error — fall back to cache if present
-    const cached = loadProfileCache(user.uid);
-    if (cached) return cached;
+    throw e;
     throw e;
   }
 }
@@ -619,7 +628,7 @@ function normalizeRow(r) {
 function clearQCache() {
   questionCache.clear();
   clearFastReads("legacy-bank");
-  try { localStorage.removeItem(CACHE_KEY); sessionStorage.removeItem("dj_q_cache_v4"); } catch {}
+  try { djLocalStorage.removeItem(CACHE_KEY); djSessionStorage.removeItem("dj_q_cache_v4"); } catch {}
 }
 
 async function readLegacyBank() {
@@ -726,7 +735,7 @@ async function loadResults(uid) {
     return merged;
   } catch (error) {
     console.warn("Could not refresh result history",error);
-    return latestBySet([...(loadResultsCache(uid)||[]),...readLocalAttempts(uid)]);
+    return latestBySet([...(loadResultsCache(uid,true)||[]),...readLocalAttempts(uid)]);
   }
 }
 async function loadPlans() {
@@ -744,15 +753,9 @@ async function loadPlansCached() {
   if (cached) return cached;
   return await loadPlans();
 }
-async function loadLeaderboard(group = OCT) {
- try {
-  const snap = await memoRead(`leaderboard:${group}`, () => getDocs(query(
-    collection(db, GROUPS[group].leaderboard), orderBy("averagePercentage", "desc"), limit(20)
-  )), 30000);
-  return snap.docs.map(d=>({uid:d.id,streak:0,...d.data()}));
- } catch(e) {toast("Leaderboard: "+e.message,"err"); return [];}
-}
+
 async function bumpStreak() {
+  if(deploymentReadOnly())return;
   if (!state.user || !state.profile) return;
   const streak = state.profile.streak || { count: 0, last: null };
   const last = streak.last ? new Date(streak.last) : null;
@@ -796,9 +799,9 @@ function saveExamState(ex) {
  try{
   const owner=`${state.user.uid}:${ex.attemptId||ex.startedAt}`;
   if(savedSnapshotFor!==owner){
-   sessionStorage.setItem(EXAM_SNAPSHOT_KEY,JSON.stringify({owner,set:ex.set}));savedSnapshotFor=owner;
+   djSessionStorage.setItem(EXAM_SNAPSHOT_KEY,JSON.stringify({owner,set:ex.set}));savedSnapshotFor=owner;
   }
-  sessionStorage.setItem(EXAM_STATE_KEY,JSON.stringify({uid:state.user.uid,attemptId:ex.attemptId,setIdx:ex.setIdx,startedAt:ex.startedAt,si:ex.si,qi:ex.qi,left:ex.left,maxReachable:ex.maxReachable,
+  djSessionStorage.setItem(EXAM_STATE_KEY,JSON.stringify({uid:state.user.uid,attemptId:ex.attemptId,setIdx:ex.setIdx,startedAt:ex.startedAt,si:ex.si,qi:ex.qi,left:ex.left,maxReachable:ex.maxReachable,
    answers:ex.sections.map(s=>s.questions.map(q=>q.sel??null)),
    played:ex.sections.map(s=>s.questions.map(q=>q.played||0)),
    locked:ex.sections.map(s=>s.questions.map(q=>!!q.locked))}));
@@ -806,40 +809,43 @@ function saveExamState(ex) {
 }
 function loadExamState(){
  try{
-  const raw=sessionStorage.getItem(EXAM_STATE_KEY);if(!raw)return null;
+  const raw=djSessionStorage.getItem(EXAM_STATE_KEY);if(!raw)return null;
   const saved=JSON.parse(raw);
-  if(!saved.snapshot){const snapshot=JSON.parse(sessionStorage.getItem(EXAM_SNAPSHOT_KEY)||"null");if(snapshot?.owner===`${saved.uid}:${saved.attemptId||saved.startedAt}`)saved.snapshot=snapshot.set;}
+  if(!saved.snapshot){const snapshot=JSON.parse(djSessionStorage.getItem(EXAM_SNAPSHOT_KEY)||"null");if(snapshot?.owner===`${saved.uid}:${saved.attemptId||saved.startedAt}`)saved.snapshot=snapshot.set;}
   return saved;
  }catch{return null;}
 }
-function clearExamState() { savedSnapshotFor="";try {sessionStorage.removeItem(EXAM_STATE_KEY);sessionStorage.removeItem(EXAM_SNAPSHOT_KEY);}catch{} }
-function saveResult(res) { try { sessionStorage.setItem(RESULT_KEY, JSON.stringify({...res,ownerUid:state.user?.uid})); } catch {} }
+function clearExamState() { savedSnapshotFor="";try {djSessionStorage.removeItem(EXAM_STATE_KEY);djSessionStorage.removeItem(EXAM_SNAPSHOT_KEY);}catch{} }
+function saveResult(res) { try { djSessionStorage.setItem(RESULT_KEY, JSON.stringify({...res,ownerUid:state.user?.uid})); } catch {} }
 function loadResult() {
-  try { const raw=sessionStorage.getItem(RESULT_KEY);
+  try { const raw=djSessionStorage.getItem(RESULT_KEY);
     const result=raw ? JSON.parse(raw) : null;
     return result?.ownerUid===state.user?.uid ? result : null; } catch { return null; }
 }
-function clearResult() { try { sessionStorage.removeItem(RESULT_KEY); } catch {} }
+function clearResult() { try { djSessionStorage.removeItem(RESULT_KEY); } catch {} }
 
 /* ============ RENDER ============ */
 function render() {
   const root = $("app");
   const s = state.screen;
+  syncStartupLoader();
+  if (!(state.user && !state.isAdmin && securityIsBlocked(state.profile)) && experienceGate(root)) {$("djNotifications")?.setAttribute("hidden","");$("installBanner")?.remove();return;}
   if (s !== "admin" || adminTab !== "security" || !state.isAdmin) securityCloseAdmin();
   if (state.user && !state.isAdmin && securityIsBlocked(state.profile)) {
+    $("djNotifications")?.setAttribute("hidden","");$("installBanner")?.remove();
     root.innerHTML = securityBlockedHTML();
     $("securityLogout").onclick = logout;
     return;
   }
   let html = "";
 
-  if (state.user && ["practice","past-sets"].includes(s) && !hasPremium()) {
-    html=renderPremium();
-  } else if (!state.user) {
+  if (!state.user) {
     if (s === "signup") html = renderSignup();
     else html = renderLogin();
   } else if (s === "loading") html = renderLoading();
   else if (s === "login" || s === "signup" || s === "home") html = renderHomeScreen();
+  else if (s === "tests") html = renderTestsHub();
+  else if (s === "ai-tests") html = renderAIList();
   else if (s === "sets") html = renderSets();
   else if (s === "past-sets") html = renderPastSets();
   else if (s === "start") html = renderStart();
@@ -856,7 +862,7 @@ function render() {
 
   root.innerHTML = html;
   securityProtect(root);
-  postRender();bindMedia();updateInstallBanner();bindFastButtons(root);bindAddedFeatures();updateRenewalNotice();
+  postRender();bindMedia();updateInstallBanner();bindFastButtons(root);bindAddedFeatures();updateRenewalNotice();experienceAfterRender();
   void loadRouteData();
 }
 
@@ -878,19 +884,18 @@ function bottomNavHTML(active) {
   if (!state.user) return "";
   const items = [
     { key:"home", icon:"", label:"Home" },
-    { key:"sets", icon:"", label:"Tests" },
+    { key:"tests", icon:"", label:"Tests" },
     { key:"premium", icon:"", label:"Premium" },
     { key:"profile", icon:"", label:"Profile" }
   ];
   return `<nav class="bottom-nav"><div class="bnav-inner">${items.map(it => `
     <button class="bnav-item ${active === it.key ? "on" : ""}" data-nav="${it.key}">
-      <span class="ic">${navIcon(it.key)}</span><span>${it.label}</span>
+      <span class="ic">${navIcon(it.key === "tests" ? "sets" : it.key)}</span><span>${it.label}</span>
     </button>`).join("")}</div></nav>`;
 }
 
-function renderLoading() {
-  return `<div class="loading-screen"><div class="spinner"></div><p class="muted">Loading Dream Japan…</p></div>`;
-}
+function renderLoading(){return '<div class="boot-placeholder" aria-busy="true"></div>';}
+
 
 function renderLogin() {
   return `<div class="login-wrap"><div class="login-card">
@@ -940,7 +945,7 @@ function homeIcon(key) {
 }
 function renderHomeScreen() {
   const p = state.profile || {};
-  const results = latestBySet(state.results || []);
+  const results = latestBySet([...(state.user?loadResultsCache(state.user.uid,true)||[]:[]),...(state.results||[])]);
   const attempts = results.reduce((sum, row) => sum + (row.attemptCount || 1), 0);
   const best = results.length ? Math.max(...results.map(r => Number(r.percentage) || 0)) : null;
   const active = !!(p.premium && daysLeft(p.premium.expiry) > 0);
@@ -948,7 +953,7 @@ function renderHomeScreen() {
   const streak = Number(p.streak?.count) || 0;
   return `<div class="home-shell">${topbarHTML()}<main class="home-main">
     <header class="home-intro"><div><p class="home-kicker">JFT-BASIC</p><h2>Let’s <span>practise.</span></h2></div><span class="home-member ${hasAccess ? "is-premium" : ""}">${homeIcon(hasAccess ? "crown" : "book")}${state.isAdmin ? "Admin access" : active ? "Premium member" : "Student account"}</span></header>
-    <section class="home-quick-stats" aria-label="Your practice overview"><div><span class="home-stat-icon">${homeIcon("layers")}</span><p><strong>${results.length}<small> / ${ALL_SET_IDS.length}</small></strong><span>Sets completed</span></p></div><div><span class="home-stat-icon">${homeIcon("book")}</span><p><strong>${attempts}</strong><span>Total attempts</span></p></div><div><span class="home-stat-icon">${homeIcon("trophy")}</span><p><strong>${best === null ? "—" : best + "%"}</strong><span>Best score</span></p></div></section>
+    <section class="home-quick-stats" aria-label="Your practice overview"><div><span class="home-stat-icon">${homeIcon("layers")}</span><p><strong>${results.length}<small> / ${ALL_SET_IDS.length}</small></strong><span>Sets completed</span></p></div><div><span class="home-stat-icon">${homeIcon("book")}</span><p><strong>${attempts}</strong><span>Total attempts</span></p></div><div><span class="home-stat-icon">${homeIcon("trophy")}</span><p><strong>${best === null ? "—" : best + "%"}</strong><span>Best score</span></p></div><button type="button" class="home-stats-refresh" id="refreshHomeStats" aria-label="Refresh stats" title="Saved stats appear immediately. Refresh to check the cloud.">↻</button></section>
     <section class="home-tests" aria-labelledby="homeTestsTitle"><div class="home-section-title"><div><h3 id="homeTestsTitle">Mock tests</h3></div></div><div class="home-collections">
       <button type="button" class="home-series-button" id="upcomingMockButton"><span class="home-collection-icon">${homeIcon("calendar")}</span><span class="home-collection-copy"><strong>December – January Mock Test</strong></span><span class="home-collection-end">${seriesStatus(DEC)}<span class="home-collection-arrow">${homeIcon("arrow")}</span></span></button>
       <button type="button" class="home-series-button" data-go="sets"><span class="home-collection-icon">${homeIcon("book")}</span><span class="home-collection-copy"><strong>October – November Mock Test</strong></span><span class="home-collection-end">${seriesStatus(OCT)}<span class="home-collection-arrow">${homeIcon("arrow")}</span></span></button>
@@ -980,25 +985,7 @@ const PAST_SETS = [
   [11,"BASU","https://forms.gle/EtRoXF9wNcBYWTLG6"],
   [12,"CHICHI","https://forms.gle/QS72Eu13JQvZPhdm9"]
 ];
-function renderPastSets() {
-  if(!hasPremium()){setTimeout(()=>navigate("premium"),0);return renderPremium();}
-  return `${topbarHTML()}<main class="wrap past-page">
-    <button class="past-back" data-go="home" type="button">← &nbsp; Back to Home</button>
-    <section class="past-hero"><div class="past-hero-glow"></div>
-      <span class="past-eyebrow">DREAM JAPAN · JFT-BASIC</span>
-      <h2>Past Mock<br>Test Sets<span class="past-dot">.</span></h2>
-      <p>Practice previous JFT mock tests and build your confidence for exam day.</p>
-      <div class="past-hero-footer"><span><b>${PAST_SETS.length}</b> Available Sets</span><span>Practice Collection ↗</span></div>
-    </section>
-    <section class="past-password" aria-label="Google Form password">
-      <div class="past-password-heading"><span class="past-lock">⌑</span><div><strong>Google Form Password</strong><p>If a form asks for a password, use this one.</p></div></div>
-      <div class="past-password-value"><code>myreservasi</code><button id="copyPastPassword" type="button">Copy Password</button></div>
-    </section>
-    <div class="past-section-heading"><div><span>YOUR PRACTICE LIBRARY</span><h3>Choose a Set</h3></div><span class="past-count">${PAST_SETS.length} Sets</span></div>
-    <div class="past-grid">${PAST_SETS.map(([num,name,url],i)=>`<a class="past-set" href="${esc(url)}" target="_blank" rel="noopener noreferrer" style="--past-i:${i%6}"><span class="past-set-top"><span class="past-set-number">SET ${String(num).padStart(2,'0')}</span><span class="past-external">↗</span></span><strong>${esc(name)}</strong><span class="past-set-foot">Start Practice <span>→</span></span></a>`).join("")}</div>
-    <p class="past-note">Sets 8 and 9 are not available yet. Google Forms open in a new tab.</p>
-  </main>${bottomNavHTML("home")}`;
-}
+function renderPastSets(){const s=experienceSession,sets=(s?.past||[]).filter(x=>x.isPublished||state.isAdmin);return topbarHTML()+'<main class="wrap past-page"><button class="past-back" data-go="tests">← Tests</button><section class="past-hero"><h2>Past Mock Tests</h2><p>Practise previous mock-test questions.</p></section><section><h3 class="mt-2 mb-2">Mock test sets</h3>'+sets.map(set=>'<button class="set-card" data-past-start="'+esc(set.id)+'"><span class="set-kana">P</span><span class="set-info"><strong>'+esc(set.name)+'</strong><em>'+set.duration+' min</em></span><span class="badge badge-info">'+(set.access==='free'?'Free':'Premium')+'</span></button>').join('')+(!sets.length?'<p class="muted">'+(s?.pastLoaded?'No imported past sets available yet.':s?.pastError||'Loading…')+'</p>':'')+'<button class="btn btn-ghost" id="retryPastList">Refresh sets</button></section><section class="mt-3"><h3>Previous Google Forms</h3>'+(hasPremium()?'<div class="past-password"><p>Form password</p><div class="past-password-value"><code>myreservasi</code><button id="copyPastPassword" type="button">Copy Password</button></div></div><div class="past-grid">'+PAST_SETS.map(([n,name,url])=>'<a class="past-set" href="'+esc(url)+'" target="_blank" rel="noopener noreferrer"><span class="past-set-number">SET '+n+'</span><strong>'+esc(name)+'</strong><span>Open form ↗</span></a>').join('')+'</div><p class="past-note">Sets 8 and 9 are not available yet. Forms open in a new tab.</p>':'<p class="muted">Premium members can open the previous Google Forms.</p><button class="btn btn-prem" data-go="premium">View premium</button>')+'</section></main>'+bottomNavHTML('tests');}
 
 function renderSets() {
   const group = studentGroup();
@@ -1006,7 +993,7 @@ function renderSets() {
     <button class="btn btn-ghost btn-sm mb-2" data-go="home">← Back</button>
     <h2 class="mb-2">${GROUPS[group].label} Mock Tests</h2>
     <div class="field"><label for="mockGroup">Mock test group</label><select id="mockGroup" class="input">${groupOptions(group)}</select></div>
-    ${groupSets(group).map(set => `
+    ${groupSets(group).filter(set=>!set.deleted).map(set => `
       <button type="button" class="set-card mock-set-card" data-set="${set.idx-1}">
         <span class="set-kana">${set.kana}</span>
         <span class="set-info">
@@ -1015,7 +1002,7 @@ function renderSets() {
         </span>
         ${set.isPublished ? `<span class="badge ${set.access === "free" ? "badge-success" : "badge-prem"}">${set.access === "free" ? "Free" : "Premium"}</span>` : '<span class="badge badge-info">Coming Soon</span>'}
       </button>`).join("")}
-  </div>${bottomNavHTML("sets")}`;
+  </div>${bottomNavHTML("tests")}`;
 }
 function passageHTML(value){
  const template=document.createElement("template");template.innerHTML=String(value||"");
@@ -1033,8 +1020,8 @@ function passageHTML(value){
   if(color && CSS.supports("color",color))node.style.color=color;
  }}clean(template.content);return template.innerHTML;
 }
-function questionActions(){return `<div class="question-actions"><button type="button" class="question-tool" data-report>⚑ Report</button><button type="button" class="question-tool" data-bookmark="current">Bookmark</button></div>`;}
-function showPreparing(title,detail){modal(title,`<div class="preparing-panel" role="status" aria-live="polite"><div class="prep-orbit"><span>DJ</span></div><p>${esc(detail)}</p><div class="prep-track"><i></i></div><small>Please wait a moment</small></div>`,[]);}
+function questionActions(){const sourceExam=state.practice||state.exam;if(sourceExam?.sections[sourceExam.si]?.questions[sourceExam.qi]?.extraBankId)return `<div class="question-actions"><button type="button" class="question-tool" data-report>⚑ Report</button></div>`;if(state.exam?.set?.idx>12)return `<div class="question-actions"><button type="button" class="question-tool" data-report>⚑ Report</button></div>`;return `<div class="question-actions"><button type="button" class="question-tool" data-report>⚑ Report</button><button type="button" class="question-tool" data-bookmark="current">Bookmark</button></div>`;}
+function showPreparing(title,detail){modal(title,`<div class="preparing-panel" role="status" aria-live="polite"><div class="prep-orbit"><span><img class="app-brand-image" src="./icons/icon-512.png" alt="Dream Japan"></span></div><p>${esc(detail)}</p><div class="prep-track"><i></i></div><small>Please wait a moment</small></div>`,[]);}
 function sectionPercent(section){const items=section.items||[];return items.length?Math.round(items.filter(it=>it.yourAns!=null&&it.yourAns===it.correctAns).length/items.length*100):0;}
 
 function attemptHistory(set) {
@@ -1132,7 +1119,7 @@ function renderExam() {
   return `<div class="exam-bar"><div class="exam-bar-inner">
     <button class="xback" id="leaveBtn" aria-label="Leave test"></button>
     <div class="exam-info">
-      <b>Set ${ex.set.number} · ${esc(ex.set.name)}</b>
+      <b>${ex.set.idx<=12?`Set ${ex.set.number} · `:""}${esc(ex.set.name)}</b>
       <span>Section ${ex.si + 1} of ${ex.sections.length} — ${esc(sec.name)}</span>
     </div>
     <div class="timer ${ex.left <= 600 ? "low" : ""}" id="timerDisplay">
@@ -1175,7 +1162,7 @@ function renderResult() {
     <div class="result-card">
       ${r.cloudSaved===false?`<p class="muted small">Saved on this browser. Cloud saving is pending.</p><button id="retryCloud" class="btn btn-ghost btn-sm">Retry cloud save</button>`:""}
       <div class="result-badge ${pass ? "pass" : "fail"}">${pass ? "PASSED" : "NOT PASSED"}</div>
-      <span class="muted" style="font-size:11px;letter-spacing:1.2px;font-weight:800">SET ${setNumber(r.setIdx)} · ${esc(r.setName)}</span>
+      <span class="muted" style="font-size:11px;letter-spacing:1.2px;font-weight:800">${r.setIdx<=12?`SET ${setNumber(r.setIdx)} · `:""}${esc(r.setName)}</span>
       <div class="ring mt-2">
         <svg width="160" height="160" viewBox="0 0 160 160">
           <circle class="bg" cx="80" cy="80" r="68"/>
@@ -1217,7 +1204,8 @@ async function openResultReview(filter) {
   if (!result) return;
   const uid = requireSession();
   try {
-    if (!await ensureSetAccess(result.setIdx)) return;
+    if (result.setIdx <= 12 && !await ensureSetAccess(result.setIdx)) return;
+    if (result.setIdx > 12) await rebuildExtraReview(result);
     if (!result.sections?.some(section => section.items?.some(item => typeof item.q === "string")) && result.savedAt) {
       const snap = await memoRead(`review:${result.attemptId}`, () =>
         getDocFromServer(doc(db,"users",uid,"resultReviews",setKey(result.setIdx))), 30000);
@@ -1280,6 +1268,7 @@ function actionIcon(name) {
     leaderboard: '<path d="M8 21h8M12 17v4M7 4h10v7a5 5 0 0 1-10 0V4ZM7 6H3v2a4 4 0 0 0 4 4m10-6h4v2a4 4 0 0 1-4 4"/>',
     premium: '<path d="m3 7 5 5 4-7 4 7 5-5-2 12H5z"/>',
     logout: '<path d="M10 4H4v16h6m-1-8h12m-4-4 4 4-4 4"/>',
+    feedback: '<path d="m12 3 2.8 5.7 6.2.9-4.5 4.4 1.1 6.2L12 17.3l-5.6 2.9 1.1-6.2L3 9.6l6.2-.9Z"/>',
     history: '<path d="M3 12a9 9 0 1 1 2.6 6.4M3 5v7h7m2-5v5l3 2"/>',
     support: '<path d="M21 11.5a8.4 8.4 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.4 8.4 0 0 1-3.8-.9L3 21l1.9-5.7a8.4 8.4 0 0 1-.9-3.8A8.5 8.5 0 0 1 8.7 3.9a8.4 8.4 0 0 1 3.8-.9h.5a8.5 8.5 0 0 1 8 8v.5Z"/><path d="M8 9.5c.5 2.5 2 4 4.5 4.5l1-1 2 1c-.3 1-1 1.5-2 1.5-3.5 0-6.5-3-6.5-6.5 0-1 .5-1.7 1.5-2l1 2-1 1Z"/>'
   };
@@ -1287,7 +1276,7 @@ function actionIcon(name) {
 }
 
 function profileAction(name, label, detail = "") {
-  const action = name === "logout" ? 'id="logoutBtn"' : name === "support" ? 'id="supportBtn"' : `data-go="${name}"`;
+  const action = name === "feedback" ? 'id="shareSuccessBtn"' : name === "logout" ? 'id="logoutBtn"' : name === "support" ? 'id="supportBtn"' : `data-go="${name}"`;
   return `<button type="button" class="profile-action profile-action-${name}" ${action}>
     <span class="profile-action-icon">${actionIcon(name)}</span>
     <strong>${label}</strong>${detail ? `<span class="profile-action-detail">${detail}</span>` : ""}
@@ -1332,6 +1321,7 @@ function renderProfile() {
       ${profileAction("leaderboard", "Leaderboard")}
       ${profileAction("premium", "View Premium Plans")}
       ${profileAction("support", "WhatsApp Support", "Chat with us")}
+      ${profileAction("feedback", "Share your success")}
       ${profileAction("logout", "Logout")}
     </div>
   </div>${bottomNavHTML("profile")}`;
@@ -1345,34 +1335,7 @@ function renderPremium() {
  <div class="card"><p>Payment is verified manually. A request does not activate premium automatically.</p></div></main>${bottomNavHTML("premium")}`;
 }
 
-function renderPractice() {
-  if(state.contentError)return `${topbarHTML()}<main class="wrap page-space"><div class="card"><h3>Practice unavailable</h3><p>${esc(state.contentError)}</p><button class="btn btn-primary mt-2" id="retryContent">Retry loading</button></div></main>`;
-  const p = state.profile || {};
-  const premActive = p.premium && daysLeft(p.premium.expiry) > 0;
-  const hasAccess = premActive || state.isAdmin;
-  if (!hasAccess) {
-    return `${topbarHTML()}<div class="wrap" style="padding:16px 0 40px">
-      <button class="btn btn-ghost btn-sm mb-2" data-go="home">← Back</button>
-      <div class="card center">
-        <div style="font-size:48px;margin-bottom:12px"></div>
-        <h2>Premium Feature</h2>
-        <p class="muted mt-1 mb-3">Practice Mode is available for premium members only.</p>
-        <button class="btn btn-prem btn-block" data-go="premium">View Plans</button>
-      </div>
-    </div>`;
-  }
-  return `${topbarHTML()}<div class="wrap" style="padding:16px 0 80px">
-    <button class="btn btn-ghost btn-sm mb-2" data-go="home">← Back</button>
-    <h2 class="mb-1">Quick Practice</h2>
-    <p class="muted mb-3">Choose a section — 10 questions, no timer</p>
-    ${SECTIONS.map(s => `
-      <div class="practice-card" data-practice="${s.key}">
-        <div class="ic">${s.icon}</div>
-        <div style="flex:1"><h4>${esc(s.name)}</h4><p>10 questions · ${s.marks} marks each</p></div>
-        <div style="color:var(--purple);font-size:20px">→</div>
-      </div>`).join("")}
-  </div>`;
-}
+function renderPractice(){return topbarHTML()+'<main class="wrap page-space"><button class="btn btn-ghost" data-go="tests">← Tests</button><h2 class="mb-1">Section Practice</h2><p class="muted mb-3">50 different questions from accessible, published December – January and October – November sets. No timer.</p>'+SECTIONS.map(s=>'<button type="button" class="practice-card" data-practice="'+s.key+'"><strong>'+esc(s.name)+'</strong><span>50 random questions →</span></button>').join('')+'</main>'+bottomNavHTML('tests');}
 
 function renderBookmarks() {
   const p = state.profile || {};
@@ -1407,25 +1370,7 @@ function renderBookmarks() {
   </div>`;
 }
 
-function renderLeaderboard() {
-  const lb = state.leaderboards?.[studentGroup()] || [];
-  return `${topbarHTML()}<div class="wrap" style="padding:16px 0 80px">
-    <button class="btn btn-ghost btn-sm mb-2" data-go="home">← Back</button>
-    <h2 class="mb-1"> Leaderboard</h2>
-    <div class="field"><label for="leaderboardGroup">Mock test group</label><select id="leaderboardGroup" class="input">${groupOptions(studentGroup())}</select></div>
-    <p class="muted mb-3">Top 20 by the average of the latest score from each completed set. Each set counts once.</p>
-    <div class="card">
-      ${lb.length ? lb.map((u, i) => {
-        const rankClass = i === 0 ? "gold" : i === 1 ? "silver" : i === 2 ? "bronze" : "";
-        return `<div class="lb-row">
-          <div class="lb-rank ${rankClass}">${i + 1}</div>
-          <div class="lb-info"><b>${esc(u.name)}</b><span>${u.setCount} / ${SET_NAMES.length} sets · ${u.streak}-day streak</span></div>
-          <div class="lb-score">${u.averagePercentage}%</div>
-        </div>`;
-      }).join("") : `<div class="empty">No scores yet.</div>`}
-    </div>
-  </div>`;
-}
+function renderLeaderboard(){const rows=state.combinedLeaderboard||[];return topbarHTML()+'<main class="wrap page-space"><button class="btn btn-ghost" data-go="home">← Home</button><div class="dj-lb-hero"><h2>Dream Japan Top 20</h2><p>December – January + October – November</p></div><p class="muted mb-2">Average percentage of the latest attempt on each completed official set. Unattempted sets are excluded. Ties: more completed sets, less time, then student ID. Results may take up to 5 minutes to refresh.</p><div class="card">'+(rows.length?rows.map((u,i)=>'<div class="lb-row"><div class="lb-rank '+(['gold','silver','bronze'][i]||'')+'">'+(i+1)+'</div><div class="lb-info"><b>'+esc(u.name)+'</b><span>'+u.setCount+' sets completed</span></div><div class="lb-score">'+Number(u.averagePercentage).toFixed(2)+'%</div></div>').join(''):'<div class="empty">'+(state.leaderboardError||'No scores available yet.')+'</div>')+'</div><button class="btn btn-ghost" id="refreshCombined">Refresh</button></main>'+bottomNavHTML('tests');}
 
 /* ============ ADMIN ============ */
 let adminTab = "overview";
@@ -1433,10 +1378,10 @@ function renderAdmin() {
   const tabs = [
     { id:"overview", label:"Overview" },{ id:"students", label:"Students" },
     { id:"requests", label:"Requests" },{ id:"questions", label:"Questions" },
-    { id:"reports", label:"Reports" },{ id:"settings", label:"Settings" },{ id:"security", label:"Security" }
+    { id:"experience", label:"App & rewards" },{ id:"reports", label:"Reports" },{ id:"settings", label:"Settings" },{ id:"security", label:"Security" }
   ];
   const contentMap = {
-    overview: adminOverviewHTML, students: adminStudentsHTML, requests: adminRequestsHTML,
+    experience: renderExperienceAdmin, overview: adminOverviewHTML, students: adminStudentsHTML, requests: adminRequestsHTML,
     questions: adminQuestionsHTML, reports: adminReportsHTML, settings: adminSettingsHTML, security: securityAdminHTML
   };
   return `${topbarHTML()}<div class="wrap" style="padding:16px 0 80px">
@@ -1585,7 +1530,7 @@ function renderMockSettings() {
     ${groupSets(group).map(set => `<div class="plan-row mock-setting-row">
       <div><b>Set ${set.number} · ${esc(set.name)}</b><p class="muted small">${set.duration} min · ${set.passMarks}/${set.totalMarks} pass · ${set.access} · ${set.questionCount ?? "—"} questions</p></div>
       <span class="badge ${set.isPublished ? "badge-success" : "badge-muted"}">${set.isPublished ? "Published" : "Unpublished"}</span>
-      <button class="btn btn-ghost btn-sm" data-edit-set="${set.idx}">Edit</button>
+      <button class="btn btn-ghost btn-sm" data-edit-set="${set.idx}">Edit</button><button class="btn btn-danger btn-sm" data-delete-official="${set.idx}" ${group===OCT&&!catalog.legacySplit?"disabled":""}>Delete set</button>
       <button class="btn btn-primary btn-sm" data-publish-set="${set.idx}" ${group===OCT&&!catalog.legacySplit?"disabled":""}>${set.isPublished?"Unpublish":"Publish"}</button>
     </div>`).join("")}</section>`).join("");
   target.querySelectorAll("[data-edit-set]").forEach(button => button.onclick = () => editSetSettings(+button.dataset.editSet));
@@ -1599,6 +1544,7 @@ function renderMockSettings() {
   $("legacySetupStatus").textContent = catalog.legacySplit ? "October–November uses set-level question documents."
     : "Split the October–November bank before editing its questions or publication controls.";
   $("splitLegacy").disabled = catalog.legacySplit;
+  target.querySelectorAll("[data-delete-official]").forEach(b=>b.onclick=()=>deleteOriginalOfficialSet(Number(b.dataset.deleteOfficial)));
   bindFastButtons(target);
 }
 
@@ -1636,9 +1582,9 @@ function cachedCatalog(next) {
 }
 
 function catalogEntry(data,idx) {
-  const {name,duration,order,totalMarks,passMarks,access,isPublished,version,questionCount} =
+  const {name,duration,order,totalMarks,passMarks,access,isPublished,version,questionCount,deleted=false} =
     {...defaultSets[idx],...data.sets?.[setKey(idx)]};
-  return {name,duration,order,totalMarks,passMarks,access,isPublished,version,questionCount};
+  return {name,duration,order,totalMarks,passMarks,access,isPublished,version,questionCount,deleted};
 }
 
 async function updateSetSettings(idx, transform) {
@@ -1648,6 +1594,7 @@ async function updateSetSettings(idx, transform) {
     const data = snapshot.data() || {legacySplit:false,sets:{}};
     const prior = catalogEntry(data,idx);
     const updated = {...prior,...transform(prior)};
+    if(updated.isPublished)updated.deleted=false;
     if (groupFor(idx) === OCT && !data.legacySplit && (!updated.isPublished || updated.access === "free"))
       throw new Error("Split the legacy bank before changing its access.");
     if (updated.isPublished && !updated.questionCount && (groupFor(idx) === DEC || data.legacySplit))
@@ -1758,7 +1705,8 @@ if ($("mockGroup")) $("mockGroup").onchange = e => navigate("sets", {group:e.tar
   const retryBtn = $("retryBtn");
   if (retryBtn) retryBtn.onclick = () => {
     const r = loadResult();
-    if (r) navigate("start", {set:r.setIdx-1,group:groupFor(r.setIdx)});
+    if (r?.setIdx > 12) void retryExtraResult(r);
+    else if (r) navigate("start", {set:r.setIdx-1,group:groupFor(r.setIdx)});
   };
   if (state.screen === "result") {
     setTimeout(() => {
@@ -1840,6 +1788,7 @@ async function beginExam(setIdx, force = false) {
 
 async function resumeExamFromSaved(saved) {
   return onceJob("resumeExam", async () => {
+    if (saved.snapshot?.idx > 12) return resumeExtraExam(saved);
     const idx = saved.setIdx + 1;
     const failure = () => {clearExamState(); replaceNavigate("sets", {group:groupFor(idx)});};
     try {
@@ -2028,6 +1977,7 @@ async function finishExam() {
   const sections = ex.sections.map(s => {
     const items = s.questions.map((q, idx) => ({
       idx, q: q.q, p: q.p, img: q.img, au: q.au, o: q.o, explanation:q.explanation || "",
+      ...(q.extraBankId?{sourceId:q.extraBankId,questionId:q.id}:{}),
       correctAns: q.a, yourAns: q.sel
     }));
     let c = 0, u = 0;
@@ -2053,6 +2003,7 @@ async function finishExam() {
     attemptCount: (previous?.attemptCount || 0) + 1,
     cloudSaved: false, attemptId: ex.attemptId || attemptId,
     setIdx: ex.set.idx, setName: ex.set.name, passMarks:ex.set.passMarks,
+    ...(ex.set.idx>12?{source:ex.set.source||"ai",sourceId:ex.set.extraId||ex.set.aiId||"random",sourceVersions:ex.set.sources||[{id:ex.set.extraId||ex.set.aiId,version:ex.set.version}]}:{}),
     score, maxScore: ex.set.totalMarks, percentage,
     correct, wrong, unanswered, sections, timeUsed: used,
     startedAt: new Date(ex.startedAt).toISOString(),
@@ -2060,7 +2011,7 @@ async function finishExam() {
   };
 
   saveResult(result);
-  state.results = latestBySet([result, ...state.results]);
+  if (result.setIdx <= 12) state.results = latestBySet([result, ...state.results]);
   saveLocalAttempts();
   clearExamState();
   invalidateResultsCache(state.user.uid);   // force re-fetch next visit
@@ -2107,6 +2058,7 @@ async function writeLatestResults(uid, incoming) {
   const userRef = doc(db, "users", uid);
   return runTransaction(db, async tx => {
     const [user, ...snapshots] = await Promise.all([tx.get(userRef), ...refs.map(ref => tx.get(ref))]);
+
     if (!user.exists() || (!state.isAdmin && user.data().status !== "active")) {
       throw new Error("Active premium is required to save results");
     }
@@ -2139,24 +2091,23 @@ async function writeLatestResults(uid, incoming) {
     }
     const latest = [...rows.values()];
     if (changes.size) {
-      tx.set(doc(db, GROUPS[group].leaderboard, uid), {
-        ...leaderboardSummary(latest),
-        name: String(user.data().name || "Student").slice(0, 80),
-        streak: Number(user.data().streak?.count) || 0,
-        scoreSource: "browser", updatedAt: serverTimestamp()
-      });
+      const currentRanking={...leaderboardSummary(latest),name:String(user.data().name||"Student").slice(0,80),streak:Number(user.data().streak?.count)||0,scoreSource:"browser",updatedAt:serverTimestamp()};
+      tx.set(doc(db,GROUPS[group].leaderboard,uid),currentRanking);
+
     }
     return latest;
   });
 }
 
 async function saveResultToDb(result) {
+  if (result.setIdx > 12) return result.source==='official'?saveAdditionalOfficialResult(result):saveExtraResult(result);
   return onceJob(`save-result:${result.attemptId}`, async () => {
     const uid = requireSession();
     const group = groupFor(result.setIdx);
 
     if (state.user?.uid !== uid) throw new Error("Please sign in again");
     const latest = await writeLatestResults(uid, result);
+    clearFastReads("spark-combined-ranking");loadedViews.delete(`${uid}:combined-leaderboard`);
     if (state.user?.uid !== uid) return;
     const saved = latest.find(row => row.setIdx === result.setIdx);
     state.results = latestBySet([...latest, ...state.results.filter(row => row.attemptId !== result.attemptId)]);
@@ -2263,13 +2214,16 @@ function nativeAudioMarkup(source) {
     '</audio>';
 }
 
-function stopAudio() {
+function stopAudio(keep=null) {
+  document.querySelectorAll("audio").forEach(a=>{if(a!==keep)a.pause();});
+  stopJapaneseSpeech();
   const playback = state._audio;
   state._audio = null;
   if (playback) {
     clearTimeout(playback.timer);
     playback.download?.abort();
     const a = playback.player;
+    a.onwaiting=a.onstalled=a.oncanplay=null;
     a.onerror = a.onplaying = a.ontimeupdate = a.onloadedmetadata =
       a.onpause = a.onplay = a.onended = null;
     a.pause();
@@ -2280,18 +2234,7 @@ function stopAudio() {
   if ("speechSynthesis" in window) speechSynthesis.cancel();
 }
 
-function updateAudioUI(playback) {
-  if (state._audio !== playback) return;
-  const {player: a, question, unlimited, offset} = playback;
-  const time = playback.failed ? offset : a.currentTime;
-  const button = $("playBtn"), clock = $("audioTime"), progress = $("audioProgress"), left = $("audioLeft");
-  if (button) button.textContent = playback.download ? "Loading…" :
-    a.paused || playback.failed ? "Play" : "Pause";
-  if (clock) clock.textContent = audioClock(time) + " / " + audioClock(a.duration);
-  if (progress) progress.value = Number.isFinite(a.duration) && a.duration > 0 ? time / a.duration * 100 : 0;
-  if (left) left.textContent = unlimited ? "Unlimited practice" :
-    Math.max(0, MAX_PLAYS - (question.played || 0)) + " plays left";
-}
+function updateAudioUI(playback){if(state._audio!==playback)return;const {player:a,question,unlimited,offset}=playback,time=playback.failed?offset:a.currentTime,loading=!!playback.download||!a.paused&&a.readyState<2,button=$('playBtn'),clock=$('audioTime'),progress=$('audioProgress'),left=$('audioLeft');if(button){button.textContent=playback.failed?'Retry':loading?'Loading…':a.paused?'Play':'Pause';button.setAttribute('aria-label',playback.failed?'Retry audio':loading?'Audio loading':a.paused?'Play audio':'Pause audio');}if(clock)clock.textContent=audioClock(time)+' / '+audioClock(a.duration);if(progress)progress.value=Number.isFinite(a.duration)&&a.duration>0?time/a.duration*100:0;if(left)left.textContent=(playback.failed?'Audio unavailable. Tap Retry. ':loading?'Loading audio… ':a.ended?'Finished. ':a.paused?(a.readyState>=2?'Ready / paused. ':'Ready. '):'Playing. ')+(unlimited?'Unlimited practice':Math.max(0,MAX_PLAYS-(question.played||0))+' plays left');}
 
 function startAudio(playback, source) {
   const {player: a, sources} = playback;
@@ -2328,6 +2271,7 @@ function startAudio(playback, source) {
   };
 
   a.onerror = recover;
+  a.onwaiting=a.onstalled=a.oncanplay=()=>updateAudioUI(playback);
   a.onplaying = () => {
     if (!isCurrent()) return;
     clearTimeout(playback.timer);
@@ -2366,6 +2310,7 @@ function startAudio(playback, source) {
 }
 
 function playAudio(q) {
+  if(ttsPlayback?.q===q){stopJapaneseSpeech();if($("playBtn"))$("playBtn").textContent="Play";return;}
   if (!q?.au) return;
   const current = state._audio;
   if (current?.question === q && !current.player.ended) {
@@ -2389,15 +2334,7 @@ function playAudio(q) {
   const unlimited = !!state.practice;
   if (!unlimited && (q.played || 0) >= MAX_PLAYS) return toast("Audio playback limit reached", "warn");
   stopAudio();
-  if (q.au.startsWith("tts:")) {
-    if (!("speechSynthesis" in window)) return toast("Speech is not supported", "err");
-    const u = new SpeechSynthesisUtterance(q.au.slice(4));
-    u.lang = "ja-JP";
-    u.rate = .85;
-    u.onstart = () => { q.played = (q.played || 0) + 1; if (state.exam) saveExamState(state.exam); };
-    speechSynthesis.speak(u);
-    return;
-  }
+  if (q.au.startsWith("tts:")) { speakJapanese(q,unlimited); return; }
 
   if (!audioPlayer) {
     audioPlayer = new Audio();
@@ -2423,36 +2360,18 @@ function beginAudio(playback) {
 
 /* ============ PRACTICE ============ */
 async function startPractice(sectionKey) {
-  if (!SECTIONS.some(section => section.key === sectionKey)) return;
-  const uid = state.user?.uid;
-  const pool = [];
-  try {
-    await Promise.all([readCatalog(true),checkFreeAccess()]);
-    const candidates = ALL_SET_IDS.filter(visibleSet).map(idx => ({idx, random:Math.random()}))
-      .sort((a,b) => a.random-b.random);
-    for (const {idx} of candidates) {
-      const rows = await readSetRows(idx);
-      const section = examSet(idx, rows).sections.find(s => s.key === sectionKey);
-      pool.push(...section.questions);
-      if (pool.length >= 10) break;
-    }
-  } catch (error) {toast(error.message,"err"); return;}
-  if (state.user?.uid !== uid || state.screen !== "practice") return;
-  if (pool.length < 1) return toast("Not enough questions in this section", "err");
-  for (let i = pool.length - 1; i > 0; i--) {
-    const j = Math.floor(Math.random() * (i + 1));
-    [pool[i], pool[j]] = [pool[j], pool[i]];
-  }
-  const picked = pool.slice(0, Math.min(10, pool.length));
-  void warmAsset(picked[0].img,"high");
-  const meta = SECTIONS.find(s => s.key === sectionKey);
-  state.practice = {
-    sections: [{ key: meta.key, name: meta.name, short: meta.short, marks: meta.marks,
-      questions: picked, count: picked.length, icon: meta.icon }],
-    si: 0, qi: 0, answeredCount: 0, maxReachable: 0
-  };
-  renderPracticeScreen();
+ if (!SECTIONS.some(s=>s.key===sectionKey)) return;
+ return onceJob("practice-pool",async()=>{
+  const uid=requireSession();showPreparing("Section practice","Preparing 50 different questions…");
+  try {const pool=await mixedQuestionPool();if(uid!==state.user?.uid || state.screen!=="practice")return;
+   const questions=shuffleQuestions(pool.filter(q=>q.section===sectionKey)).slice(0,50);
+   if(questions.length<50)throw Error("This section needs at least 50 published questions. Ask admin to add more.");
+   const meta=SECTIONS.find(s=>s.key===sectionKey);state.practice={sections:[{...meta,questions,count:50}],si:0,qi:0,answeredCount:0,maxReachable:0};
+   closeModal();renderPracticeScreen();
+  }catch(e){toast(e.message,"err");}finally{closeModal();}
+ });
 }
+
 function renderPracticeScreen() {
   const root = $("app");
   const pr = state.practice;
@@ -2540,7 +2459,7 @@ function finishPractice() {
     <h3 style="font-size:32px;color:var(--purple);margin-bottom:4px">${correct}/${total}</h3>
     <p class="muted">${Math.round(correct/total*100)}% correct</p>
   </div>`, [{ label: "Done", cls: "btn-primary", onClick: () => {
-    state.practice = null;
+    stopAudio();state.practice = null;
     navigate("home");
   }}]);
 }
@@ -2549,8 +2468,8 @@ function finishPractice() {
 async function shareResult() {
   const r = loadResult();
   if (!r) return;
-  const pass = r.score >= state.passMarks;
-  const text = ` I scored ${Math.round(r.score)}/${r.maxScore} (${r.percentage}%) on Dream Japan JFT Mock Test!\nSet ${r.setIdx} · ${r.setName}\n${pass ? " PASSED" : " Practicing hard"}\n#JFT #DreamJapan`;
+  const pass = r.score >= (r.passMarks ?? state.passMarks);
+  const text = ` I scored ${Math.round(r.score)}/${r.maxScore} (${r.percentage}%) on Dream Japan JFT Mock Test!\n${r.setIdx<=12?`Set ${setNumber(r.setIdx)} · `:""}${r.setName}\n${pass ? " PASSED" : " Practicing hard"}\n#JFT #DreamJapan`;
   if (navigator.share) {
     try { await navigator.share({ title: "Dream Japan JFT Result", text }); return; } catch {}
   }
@@ -2560,6 +2479,7 @@ async function shareResult() {
 
 /* ============ ADMIN BINDINGS ============ */
 function bindAdminTab() {
+  if (adminTab === "experience") {bindExperienceAdmin();return;}
   if (adminTab === "security") securityBindAdmin();
   if (adminTab === "overview") {
     loadStats();
@@ -2852,7 +2772,7 @@ function renderQRows(rows) {
       </div>
       <label><input type="checkbox" data-qcheck="${esc(r.id)}"> Select question</label><div class="qtxt">${esc((r.question || "").slice(0, 200))}</div>
       <div class="actions">
-        <button class="preview" data-qact="preview" data-i="${i}">Preview</button>
+        <button class="preview" data-qact="preview" data-i="${i}">Preview</button><button data-qact="download" data-i="${i}">Download</button>
         <button data-qact="up" data-i="${i}">Move up</button><button data-qact="down" data-i="${i}">Move down</button><button class="edit" data-qact="edit" data-i="${i}">Edit</button>
         <button class="del" data-qact="del" data-i="${i}">Delete</button>
       </div>
@@ -2862,6 +2782,7 @@ function renderQRows(rows) {
       const row = rows[+b.dataset.i];
       if(["up","down"].includes(b.dataset.qact)) return moveQuestion(row,b.dataset.qact==="up"?-1:1);
       if (b.dataset.qact === "preview") previewQ(row);
+      else if (b.dataset.qact === "download") downloadJSON(`question-${row.id}.json`,row);
       else if (b.dataset.qact === "edit") openQEditor(row);
       else if (b.dataset.qact === "del") deleteQ(row);
     };
@@ -2983,6 +2904,7 @@ async function importJSON() {
       const number = raw == null || raw === "" ? setNumber(selected) : Number(raw);
       const idx = GROUPS[group].first+number-1;
       if (!Number.isInteger(number) || number<1 || number>6) throw new Error("Each set number must be between 1 and 6.");
+      validateRawQuestion(source);
       const row = normalizeRow(source);
       if (!row) throw new Error("Invalid question row.");
       row.set=idx;row.id ||= uuid();
@@ -2991,7 +2913,7 @@ async function importJSON() {
       grouped.get(idx).push(row);
     }
     const targets = [...grouped.keys()].map(setNumber).sort((a,b)=>a-b).join(", ");
-    if (!confirm(`Replace ${GROUPS[group].label} set(s) ${targets} with ${input.length} questions? Export existing questions first.`)) return;
+    if (!await confirmAction(`Replace ${GROUPS[group].label} set(s) ${targets} with ${input.length} questions? Export existing questions first.`)) return;
     await writeBanks([...grouped.keys()], banks => {
       for (const [idx,rows] of grouped) banks.set(idx,rows);
     });
@@ -3105,10 +3027,8 @@ function loadRouteData() {
       if (row) state.results=latestBySet([row,...state.results]);
     },RESULTS_TTL);
   }
-  if (screen === "profile") {
-    void memoRead("support-config",readAppConfig,PUBLIC_CACHE_TTL).catch(console.warn);
-    void loadView("results", () => memoRead("progress-results", () => loadResults(uid), RESULTS_TTL), rows => {state.results = latestBySet([...rows,...state.results]);}, RESULTS_TTL);
-  }
+  if(screen==="profile")void memoRead("support-config",readAppConfig,PUBLIC_CACHE_TTL).catch(console.warn);
+  if(screen==="profile"||screen==="home"){const cached=loadResultsCache(uid);void loadView("results",()=>cached?Promise.resolve(cached):memoRead("progress-results",()=>loadResults(uid),RESULTS_TTL),rows=>{state.results=latestBySet([...rows,...state.results]);},RESULTS_TTL);}
   if (screen === "profile" || screen === "premium") {
     void loadView("profile-refresh", freshProfile, () => {}, 60000);
   }
@@ -3119,10 +3039,7 @@ function loadRouteData() {
   }
   if (screen === "admin" && adminTab !== "students") void updatePendingCount();
   if (screen === "leaderboard") {
-    const group = studentGroup();
-    void loadView(`leaderboard:${group}`, () => loadLeaderboard(group), rows => {
-      (state.leaderboards ||= {})[group] = rows;
-    }, 30000);
+    void loadView("combined-leaderboard",sparkLoadLeaderboard,rows=>{state.combinedLeaderboard=rows;},300000);
   }
   if (screen === "bookmarks") {
     void loadView("bookmarks", async () => {try {state.bookmarkError=null;return await loadBookmarkSets();} catch(error) {state.bookmarkError=error.message;return []; }}, sets => {state.sets = sets;}, 30000);
@@ -3140,26 +3057,9 @@ async function freshProfile() {
   }, 0);
 }
 
-async function ensureSetAccess(idx, profile) {
-  if (!defaultSets[idx]) throw new Error("Invalid mock test set");
-  if (!profile) [, profile] = await Promise.all([readCatalog(true), freshProfile()]);
-  if (!visibleSet(idx)) { comingSoon(); return false; }
-  if (state.isAdmin) return true;
-  if (profile.status !== "active" || securityIsBlocked(profile)) throw new Error("This account is unavailable.");
-  if (setMeta(idx).access === "free") return true;
-  await checkFreeAccess(profile);
-  return true;
-}
+async function ensureSetAccess(idx,profile){if(!defaultSets[idx])throw Error('Invalid mock test set');profile ||= await assertExperienceAccess();await readCatalog(true);if(!visibleSet(idx)){comingSoon();return false;}if(state.isAdmin)return true;if(profile.status!=='active'||securityIsBlocked(profile))throw Error('This account is unavailable.');if(setMeta(idx).access==='free')return true;await checkFreeAccess(profile);return true;}
 
-async function loadBookmarkSets() {
-const ids = [...new Set((state.profile.bookmarks || []).map(mark => mark.set))];
-  if (!ids.length) return [];
-  const [, profile] = await Promise.all([readCatalog(true),freshProfile()]);
-  const permitted = ids.filter(idx => defaultSets[idx] && visibleSet(idx) && canUseSet(idx));
-  if (permitted.some(idx => setMeta(idx).access === "premium")) await checkFreeAccess(profile);
-  const rows = await Promise.all(permitted.map(idx => readSetRows(idx)));
-  return buildSets(rows.flat());
-}
+async function loadBookmarkSets(){const ids=[...new Set((state.profile.bookmarks||[]).map(mark=>mark.set))];if(!ids.length)return [];const profile=await assertExperienceAccess();await readCatalog(true);const permitted=ids.filter(idx=>defaultSets[idx]&&visibleSet(idx)&&canUseSet(idx));if(permitted.some(idx=>setMeta(idx).access==='premium'))await checkFreeAccess(profile);return buildSets((await Promise.all(permitted.map(idx=>readSetRows(idx)))).flat());}
 
 async function updatePendingCount() {
   if (!state.isAdmin) return;
@@ -3187,14 +3087,15 @@ function startPresence() {
 }
 
 async function touchPresence() {
+  if(deploymentReadOnly())return;
   const uid = state.user?.uid;
   if (!uid || state.isAdmin || state.profile?.status !== "active" || securityIsBlocked(state.profile) || document.visibilityState !== "visible") return;
   if (navigator.onLine === false) return;
   const key = `dj_presence_${uid}`;
   try {
     const now = Date.now();
-    if (now - Number(localStorage.getItem(key)) < 4 * 60000) return;
-    localStorage.setItem(key, String(now));
+    if (now - Number(djLocalStorage.getItem(key)) < 4 * 60000) return;
+    djLocalStorage.setItem(key, String(now));
     await updateDoc(doc(db, "users", uid), { lastSeen: serverTimestamp() });
   } catch (error) {
     console.warn("Could not update recent activity", error);
@@ -3205,10 +3106,12 @@ document.addEventListener("visibilitychange", () => {
   if (document.visibilityState === "visible") void touchPresence();
 });
 
-let authGeneration = 0;
+let authGeneration = 0;let authHasResolved=false;
 onAuthStateChanged(auth, async (user) => {
-  const generation = ++authGeneration;
+  authHasResolved=true;const generation = ++authGeneration;
   securityStop();
+  resetExperienceSession();
+  experienceConfig={...EXPERIENCE_DEFAULTS};state.authoritativeProfile=false;
   const previousUid = state.user?.uid;
   clearInterval(presenceTimer);
   clearInterval(state._tick);
@@ -3239,7 +3142,7 @@ onAuthStateChanged(auth, async (user) => {
   state.isAdmin = user.email === ADMIN_EMAIL && user.emailVerified;
   state.results = latestBySet([...(loadResultsCache(user.uid) || []), ...readLocalAttempts(user.uid)]);
   let redirectTarget;
-  try { redirectTarget = sessionStorage.getItem(REDIRECT_AFTER_KEY); sessionStorage.removeItem(REDIRECT_AFTER_KEY); } catch {}
+  try { redirectTarget = djSessionStorage.getItem(REDIRECT_AFTER_KEY); djSessionStorage.removeItem(REDIRECT_AFTER_KEY); } catch {}
   if (redirectTarget?.startsWith("#/")) history.replaceState({}, "", redirectTarget);
   const {screen,params} = parseHash();
   const cached = loadProfileCache(user.uid);
@@ -3251,9 +3154,10 @@ onAuthStateChanged(auth, async (user) => {
   try {
     const profile = await ensureUserProfile(user);
     if (generation !== authGeneration || auth.currentUser?.uid !== user.uid) return;
-    state.profile = profile;
+    state.profile = profile;state.authoritativeProfile=true;
     loadedViews.set(`${user.uid}:profile-refresh`,{time:Date.now()});
     securityStart(user);
+    void loadExperienceSession();
     if (!state.isAdmin && securityIsBlocked(profile)) {
       replaceNavigate("home");
       return;
@@ -3299,8 +3203,8 @@ function navIcon(key){const paths={home:'M3 10 12 3l9 7v11h-6v-7H9v7H3Z',sets:'M
 
 function uuid(){const bytes=crypto.getRandomValues(new Uint8Array(16));return Array.from(bytes,b=>b.toString(16).padStart(2,"0")).join("");}
 function deviceId(){
- let id=localStorage.getItem("dj_device_v2");
- if(!id || !/^[a-f0-9]{64}$/i.test(id)){id=uuid()+uuid();localStorage.setItem("dj_device_v2",id);}
+ let id=djLocalStorage.getItem("dj_device_v2");
+ if(!id || !/^[a-f0-9]{64}$/i.test(id)){id=uuid()+uuid();djLocalStorage.setItem("dj_device_v2",id);}
  return id;
 }
 /* BEGIN FIRESTORE ACTIONS: browser-managed transactions; no paid server runtime. */
@@ -3319,6 +3223,7 @@ function rowList(data){
 async function checkFreeAccess(profile) {
   const uid = requireSession();
   if (state.isAdmin) return {ok:true};
+  await getDocFromServer(doc(db,"premiumProbes",uid));
   const current = profile || await freshProfile();
   if (securityIsBlocked(current)) throw new Error("This account is restricted.");
   if (!activeProfile(current)) throw new Error("An active premium plan is required.");
@@ -3382,14 +3287,16 @@ async function changeMembership(data){
    if(typeof planId!=='string'||!planId||planId.includes('/'))throw new Error('Select a plan first');
    const p=await tx.get(doc(db,'plans',planId));if(!p.exists())throw new Error('Plan not found');plan=p.data();
   }
+  const referralCommit=await sparkPrepareMembershipReferral(tx,uid,u.data(),action,{rid:data.rid,request});
   // All transaction reads above this point, all writes below.
-  if(action==='revoke')tx.update(userRef,{premium:null,practiceAccess:false,searchGrams:studentGrams({...u.data(),premium:null})});
+  referralCommit?.();
+  if(action==='revoke')tx.update(userRef,{premium:null,premiumEverActivated:!!u.data().premium||!!u.data().premiumEverActivated,practiceAccess:false,searchGrams:studentGrams({...u.data(),premium:null})});
   else if(action==='resetDevice')tx.delete(bindingRef);
   else {
    if(!Number.isInteger(days)||days<1||days>3650)throw new Error('Enter 1 to 3650 whole days');
    const now=Date.now(),existing=membershipUntil(u.data().premium?.expiry)||0,note=String(data.note??(action==='approve'?'Payment approved':'')).slice(0,1000);
    const premium={plan:String(plan.name||"Premium"),planId,start:new Date(now),expiry:new Date(Math.max(now,existing)+days*86400000),note};
-   tx.update(userRef,{premium,practiceAccess:false,note,searchGrams:studentGrams({...u.data(),note,premium})});
+   tx.update(userRef,{premium,practiceAccess:false,note,premiumEverActivated:true,premiumActivationType:action,approvedPaymentRequest:action==="approve"?data.rid:null,searchGrams:studentGrams({...u.data(),note,premium})});
    if(browser)tx.set(bindingRef,{deviceId:browser,boundAt:serverTimestamp()});
    if(reqRef)tx.update(reqRef,{status:'approved',resolvedAt:serverTimestamp()});
   }
@@ -3410,7 +3317,7 @@ async function safeAction(name,data={}){
  try{const result=await onceJob("action:"+name+":"+JSON.stringify(data),()=>firestoreAction(name,data));if(["requestPremium","adminMembership"].includes(name)){clearStudentPages();clearFastReads("adminRequests","pendingRequests");}return result;}catch(error){
   console.error('Dream Japan Firestore action failed',{action:name,code:error.code||'app/error',message:error.message});
   const code=String(error.code||'');
-  const message=code.includes('permission-denied')?'Access denied. Publish the new no-upgrade Firestore rules, then sign out and sign in again.':code.includes('unavailable')?'Connection unavailable. Reconnect and try again.':error.message||'Unable to complete this action';
+  const message=code.includes('permission-denied')?(state.isAdmin?'Access denied. Verify the deployed Firestore rules and sign in again.':'This action is unavailable. Refresh or contact support.'):code.includes('unavailable')?'Connection unavailable. Reconnect and try again.':error.message||'Unable to complete this action';
   toast(message,'err');return null;
  }
 }
@@ -3423,6 +3330,8 @@ function mediaMarkup(q){return `<div class="media fixed-media">${q.img?`<div cla
 function previewMedia(q){return `${q.img?`<div class="image-slot"><img src="${esc(resolveUrl(q.img))}" alt="Question illustration" loading="lazy" data-question-img><span class="image-error" hidden>Image unavailable</span><button type="button" class="image-zoom" aria-label="Zoom in image" data-image-zoom>⊕</button></div>`:""}${q.au? q.au.startsWith("tts:")?"<p>Japanese speech audio</p>":nativeAudioMarkup(q.au):""}`;}
 
 function openQuestionReport() {
+ const reportExam=state.practice||state.exam;if(reportExam?.sections[reportExam.si]?.questions[reportExam.qi]?.extraBankId)return openExtraQuestionReport();
+  if(state.exam?.set?.idx>12)return openExtraQuestionReport();
   const exam = state.practice || state.exam;
   const section = exam?.sections[exam.si];
   const question = section?.questions[exam.qi];
@@ -3457,6 +3366,7 @@ function openQuestionReport() {
 }
 
 function bindMedia(){
+ document.querySelectorAll("audio").forEach(a=>{a.onplay=()=>{document.querySelectorAll("audio").forEach(other=>{if(other!==a)other.pause();});if(state._audio?.player!==a)stopAudio(a);};});
  prefetchUpcoming();
  document.querySelectorAll("[data-image-zoom]").forEach(b=>b.onclick=()=>{const img=b.parentElement.querySelector("img");if(img?.naturalWidth)openImageZoom(img.src,img.closest(".q-card"));});
 
@@ -3670,15 +3580,15 @@ async function studentAction(action,uid){
  if(action==="note"){const u=state._allStudents?.find(u=>u.uid===uid);modal("Student note",`<textarea class="input" id="studentNote">${esc(u?.note||"")}</textarea>`,[{label:"Cancel",cls:"btn-ghost"},{label:"Save",onClick:async()=>{try{const note=$("studentNote").value.slice(0,1000);await updateDoc(doc(db,"users",uid),{note,searchGrams:studentGrams({...u,note})});clearStudentPages();loadStudents();}catch(e){toast(e.message,"err");}}}]);return;}
  modal(action==="device"?"Reset this student's device?":"Remove premium?",action==="device"?"The next browser to access premium will become the bound browser.":"Paid tests and practice will be disabled.",[{label:"Cancel",cls:"btn-ghost"},{label:"Confirm",onClick:async()=>{if(await safeAction("adminMembership",{uid,action:action==="device"?"resetDevice":"revoke"})){toast("Updated","ok");loadStudents();}}}]);
 }
-window.addEventListener("beforeinstallprompt",e=>{e.preventDefault();deferredInstall=e;updateInstallBanner();});
+window.addEventListener("beforeinstallprompt",e=>{e.preventDefault();deferredInstall=e;$("installBanner")?.remove();updateInstallBanner();});
 window.addEventListener("appinstalled",()=>{deferredInstall=null;document.getElementById("installBanner")?.remove();});
 function updateInstallBanner(){
- const existing=document.getElementById("installBanner");
- if(!appConfig.installPromptEnabled||!deferredInstall||["exam","practice","admin"].includes(state.screen)||matchMedia("(display-mode: standalone)").matches){existing?.remove();return;}
- if(existing||sessionStorage.getItem("dj_install_dismiss"))return;
- const div=document.createElement("div");div.id="installBanner";div.className="install-banner";div.innerHTML='<span>Install Dream Japan for a full screen app experience.</span><button class="btn btn-primary btn-sm" id="installNow">Install</button><button class="btn btn-ghost btn-sm" id="dismissInstall">Later</button>';document.body.append(div);
- $("installNow").onclick=async()=>{await deferredInstall.prompt();await deferredInstall.userChoice;deferredInstall=null;div.remove();};
- $("dismissInstall").onclick=()=>{sessionStorage.setItem("dj_install_dismiss","1");div.remove();};
+ const old=$('installBanner');let dismissed=false;try{dismissed=djSessionStorage.getItem('dj_install_dismiss')==='1';}catch{}
+ if(!appConfig.installPromptEnabled||dismissed||['exam','practice','admin'].includes(state.screen)||matchMedia('(display-mode: standalone)').matches||navigator.standalone){old?.remove();return;}if(old)return;
+ const ios=/iPhone|iPad|iPod/.test(navigator.userAgent)||(navigator.platform==='MacIntel'&&navigator.maxTouchPoints>1),safari=ios&&/Safari/.test(navigator.userAgent)&&!/CriOS|FxiOS|EdgiOS/.test(navigator.userAgent);
+ if(!deferredInstall&&!ios)return;
+ const div=document.createElement('aside');div.id='installBanner';div.className='install-banner dj-install';div.setAttribute('aria-label','Install Dream Japan');div.innerHTML='<div class="dj-install-icon"><img class="app-brand-image" src="./icons/icon-512.png" alt="Dream Japan"></div><div><strong>Dream Japan on your home screen</strong><p>'+(deferredInstall?'Install for quick access.':safari?'Tap Share → Add to Home Screen → Add.':'Open this link in Safari, then Share → Add to Home Screen.')+'</p>'+(deferredInstall?'<button class="btn btn-primary" id="installNow">Install app</button>':'')+'<button class="btn btn-ghost" id="dismissInstall">Later</button></div>';document.body.append(div);
+ $('dismissInstall').onclick=()=>{try{djSessionStorage.setItem('dj_install_dismiss','1');}catch{}div.remove();};if($('installNow'))$('installNow').onclick=async()=>{const prompt=deferredInstall;if(!prompt)return;deferredInstall=null;try{await prompt.prompt();await prompt.userChoice;try{djSessionStorage.setItem('dj_install_dismiss','1');}catch{}div.remove();}catch{div.remove();updateInstallBanner();}};
 }
 
 function enhancedSettings(){return `<div class="card mt-2"><h3>Payment and install settings</h3><label>eSewa number<input class="input" id="cfgEsewa" value="${esc(appConfig.esewaNumber)}"></label><label>WhatsApp number with country code<input class="input" id="cfgWhatsapp" value="${esc(appConfig.whatsappNumber)}"></label><label>QR path<input class="input" id="cfgQR" value="${esc(appConfig.qrPath)}"></label><label><input type="checkbox" id="cfgInstall" ${appConfig.installPromptEnabled?"checked":""}> Show install suggestion</label><button class="btn btn-primary mt-2" id="saveConfig">Save settings</button></div><div class="card mt-2"><h3>Premium plans</h3><div id="adminPlans">${state.plans.map(p=>`<div class="plan-row"><b>${esc(p.name)}</b><span>NPR ${Number(p.price)} · ${Number(p.days)} days · ${p.active!==false?"Active":"Hidden"}</span><button class="btn btn-sm btn-ghost" data-edit-plan="${esc(p.id)}">Edit</button></div>`).join("")}</div><button id="addPlan" class="btn btn-primary mt-2">Add plan</button></div>`;}
@@ -3708,10 +3618,10 @@ function updateRenewalNotice() {
   if ($("renewFromNotice")) $("renewFromNotice").onclick = () => navigate("premium");
   const key = `dj_expiry_notice_${state.user.uid}_${membershipUntil(state.profile.premium.expiry)}`;
   let shown = state._expiryNoticeKey === key;
-  try { shown ||= sessionStorage.getItem(key) === "1"; } catch {}
+  try { shown ||= djSessionStorage.getItem(key) === "1"; } catch {}
   if (!shown) {
     state._expiryNoticeKey = key;
-    try { sessionStorage.setItem(key, "1"); } catch {}
+    try { djSessionStorage.setItem(key, "1"); } catch {}
     toast("Your premium has expired. Renew with 40% off on WhatsApp.", "warn");
   }
 }
@@ -3803,15 +3713,15 @@ const SECURITY_LABELS = {
   image:"Image viewed", audio:"Audio played", rapid:"Rapid question requests"
 };
 const SECURITY_SCORES = {copy:2,paste:1,menu:1,imageSave:2,audioSave:2,shortcut:2,rapid:8};
-const SECURITY_INTERVAL = 30500;
-const SECURITY_REPORT_DELAY = 30000;
+const SECURITY_INTERVAL = 2200;
+const SECURITY_REPORT_DELAY = 250;
 const SECURITY_HOUR_MS = 3600000;
 const SECURITY_NEPAL_OFFSET_MS = 345*60000;
 const securityHourKey = now => Math.floor((now+SECURITY_NEPAL_OFFSET_MS)/SECURITY_HOUR_MS);
 const SECURITY_SCREENS = new Set(["exam","practice","review","bookmarks","result"]);
 let securitySession, securityUnsubscribe, securityExpiry, securityAdminPanel;
 const securityActivityRef = uid => doc(db,"securityActivity",uid);
-const securityPolicyRef = () => doc(db,"securitySettings","policy");
+const securityPolicyRef = () => doc(db,"appConfig","experience");
 const securityMs = value => value?.toMillis?.() ?? membershipUntil(value);
 const securityWhen = value => securityMs(value) ? new Date(securityMs(value)).toLocaleString("en-GB",{timeZone:"Asia/Kathmandu"}) : "—";
 function securityEffectiveUntil(profile,activity) {
@@ -3820,10 +3730,10 @@ function securityEffectiveUntil(profile,activity) {
   const longAt = securityMs(activity?.autoLongAt) || 0;
   return Math.max(securityMs(profile?.securityBlockUntil)||0,
     shortAt > reset ? shortAt+SECURITY_HOUR_MS : 0,
-    longAt > reset ? longAt+24*SECURITY_HOUR_MS : 0);
+    longAt > reset ? longAt+24*SECURITY_HOUR_MS : 0, sparkUntil(profile,state.isAdmin?null:securitySession?.spark));
 }
 const securityCurrentUntil = profile => securityEffectiveUntil(profile,state.isAdmin ? null : securitySession?.activity);
-const securityIsBlocked = profile => !!profile && (profile.status === "blocked" || securityCurrentUntil(profile) > Date.now());
+const securityIsBlocked = profile => !!profile && (profile.status === "blocked" || (!state.isAdmin && sparkPermanent(profile)) || securityCurrentUntil(profile) > Date.now());
 const securityStudent = () => Boolean(securitySession && state.user?.uid === securitySession.uid && !state.isAdmin);
 
 function securityCode(uid) {
@@ -3845,31 +3755,22 @@ function securityStart(user) {
   const loginKey = `dj_security_login_${user.uid}`;
   const authTime = user.metadata.lastSignInTime || "session";
   try {
-    if (sessionStorage.getItem(loginKey) !== authTime) securityRecord("login");
+    if (djSessionStorage.getItem(loginKey) !== authTime) securityRecord("login");
   } catch { securityRecord("login"); }
   session.loginKey = loginKey;
   session.authTime = authTime;
   securityUnsubscribe = onSnapshot(doc(db,"users",user.uid), {includeMetadataChanges:true}, snap => {
     if (securitySession !== session || !snap.exists() || snap.metadata.fromCache || snap.metadata.hasPendingWrites) return;
     const profile = {uid:user.uid,...snap.data()};
-    const changed = securityIsBlocked(profile) !== session.blocked
-      || securityCurrentUntil(profile) !== securityCurrentUntil(state.profile)
-      || securityMs(profile.securityResetAt) !== securityMs(state.profile?.securityResetAt);
-    if (changed) {
-      state.profile = profile;
-      saveProfileCache(user.uid,profile);
-    } else if (state.profile) {
-      Object.assign(state.profile,{securityWarning:profile.securityWarning,securityWarningAt:profile.securityWarningAt,
-        securityWarningCount:profile.securityWarningCount});
-    }
+    state.profile=profile;state.authoritativeProfile=true;saveProfileCache(user.uid,profile);
     securityRefreshAccess(profile);
     const warningAt = securityMs(profile.securityWarningAt);
     if (profile.securityWarning && warningAt && session.warningAt !== warningAt) {
       const key = `dj_security_warning_${user.uid}`;
-      try { session.warningAt = Number(localStorage.getItem(key)) || 0; } catch {}
+      try { session.warningAt = Number(djLocalStorage.getItem(key)) || 0; } catch {}
       if (session.warningAt !== warningAt) {
         session.warningAt = warningAt;
-        try { localStorage.setItem(key,String(warningAt)); } catch {}
+        try { djLocalStorage.setItem(key,String(warningAt)); } catch {}
         if (!session.blocked) toast(profile.securityWarning,"warn");
       }
     }
@@ -3877,19 +3778,21 @@ function securityStart(user) {
   session.stopActivity = onSnapshot(securityActivityRef(user.uid),{includeMetadataChanges:true},snap=>{
     if (securitySession !== session || snap.metadata.fromCache || snap.metadata.hasPendingWrites) return;
     session.activity = snap.data();
+    session.spark=session.activity?.spark;sparkSyncAlerts(user,session);
     securityRefreshAccess(state.profile);
     const at = securityMs(session.activity?.autoWarningAt);
     if (!at || Date.now()-at > 120000 || session.autoWarningAt === at) return;
     const key = `dj_auto_warning_${user.uid}`;
     session.autoWarningAt = at;
     try {
-      if (Number(localStorage.getItem(key)) === at) return;
-      localStorage.setItem(key,String(at));
+      if (Number(djLocalStorage.getItem(key)) === at) return;
+      djLocalStorage.setItem(key,String(at));
     } catch {}
     toast("कृपया प्रश्न वा उत्तरको स्क्रिनसट लिने, कपी गर्ने वा सेभ गर्ने प्रयास नगर्नुहोस्।","err");
     clearTimeout(_toastTimer);
     _toastTimer = setTimeout(()=>$("toast")?.classList.remove("show"),5000);
   },error=>console.warn("Hourly security update",error.code));
+  sparkWatch(user,session);
   securityRefreshAccess(state.profile);
 }
 
@@ -3899,6 +3802,7 @@ function securityStop() {
   clearTimeout(securityExpiry);
   clearTimeout(securitySession?.timer);
   securitySession?.stopActivity?.();
+  securitySession?.stopSpark?.();
   for (const entry of securitySession?.fingerWindows?.values() || []) clearTimeout(entry.timer);
   securitySession = null;
   securityCloseAdmin();
@@ -3936,18 +3840,11 @@ function securityRefreshAccess(profile) {
   }
 }
 
-function securityBlockedHTML() {
-  const until = securityCurrentUntil(state.profile);
-  const message = state.profile?.status === "blocked"
-    ? "Contact the administrator to restore your access."
-    : `Access resumes at ${securityWhen(until)} (Nepal time). Contact the administrator if you need help.`;
-  return `<main class="wrap page-space"><div class="card"><h2>Account restricted</h2>
-    <p class="muted mt-1">${esc(message)}</p>
-    <button class="btn btn-ghost mt-2" id="securityLogout">Logout</button></div></main>`;
-}
+function securityBlockedHTML(){const until=securityCurrentUntil(state.profile),permanent=state.profile?.status==='blocked'||sparkPermanent(state.profile);return '<main class="wrap page-space"><section class="card"><h2>'+(permanent?'Account blocked':'Account temporarily restricted')+'</h2><p class="mt-2">'+esc(sparkReason(state.profile)||(permanent?experienceConfig.permanentReason:experienceConfig.temporaryReason))+'</p><p>'+(permanent?'Contact the administrator to restore access.':'Access resumes: '+securityWhen(until)+' (Asia/Kathmandu).<br>Remaining: <strong id="blockRemaining" class="dj-countdown">'+Math.max(0,Math.ceil((until-Date.now())/60000))+' minutes</strong>')+'</p><h3 class="mt-2">App rules</h3><div class="dj-rules">'+esc(experienceConfig.rules)+'</div><button class="btn btn-ghost mt-2" id="securityLogout">Logout</button></section></main>';}
 
 function securityRecord(kind, detail = "", capture) {
-  if (!securityStudent() || !["copy","imageSave","audioSave","shortcut","rapid","login","logout"].includes(kind)) return;
+  if(deploymentReadOnly())return;
+  if (!securityStudent() || !["copy","paste","menu","imageSave","audioSave","shortcut","rapid","login","logout"].includes(kind)) return;
   const session = securitySession;
   if (kind === "logout" && session.pending.some(event => event.kind === "logout")) return;
   const now = Date.now();
@@ -3980,19 +3877,7 @@ function securitySchedule(session, delay) {
   },Math.max(delay,session.nextFlush-Date.now()));
 }
 
-function securityHourUpdate(old,policy,delta,hour,timestamp) {
-  const same = old.hourKey === hour;
-  const priorStage = same ? Number(old.hourStage)||0 : 0;
-  const hourPoints = (same ? Number(old.hourPoints)||0 : 0)+delta;
-  const warn = delta > 0 && policy.autoWarn === true && hourPoints >= 3 && priorStage < 1;
-  const short = delta > 0 && policy.autoBlock === true && hourPoints >= 5 && hourPoints < 8 && priorStage < 2;
-  const long = delta > 0 && policy.autoBlock === true && hourPoints >= 8 && priorStage < 3;
-  const patch = {hourKey:hour,hourPoints,hourStage:long ? 3 : short ? 2 : warn ? 1 : priorStage};
-  if (warn) patch.autoWarningAt = timestamp;
-  if (short) patch.autoShortAt = timestamp;
-  if (long) patch.autoLongAt = timestamp;
-  return patch;
-}
+
 
 function securityFlush(session,force = false) {
   if (session.inFlight) return session.inFlight;
@@ -4005,7 +3890,9 @@ function securityFlush(session,force = false) {
   const counts = Object.fromEntries(Object.keys(SECURITY_LABELS).map(key => [key,0]));
   let included = 0;
   let signals = 0;
+  const retryBatch=session.pending[0]?.reportBatch;
   for (const event of session.pending) {
+    if(retryBatch && event.reportBatch!==retryBatch)break;
     const count = event.threeFinger?.count || 1;
     if (signals+count > 80) break;
     counts[event.kind] += count;
@@ -4017,7 +3904,8 @@ function securityFlush(session,force = false) {
   const points = Object.entries(SECURITY_SCORES).reduce((n,[key,weight]) => n+counts[key]*weight,0);
   const severe = counts.copy+counts.shortcut+counts.rapid;
   const summary = securityActivityRef(session.uid);
-  const report = doc(collection(summary,"events"));
+  const report = events[0]?.reportBatch ? doc(summary,"events",events[0].reportBatch) : doc(collection(summary,"events"));
+  for(const event of events)event.reportBatch=report.id;
   const updatedAt = serverTimestamp();
   const captureGroups = securityCaptureGroups(events);
   const captureSummary = {
@@ -4032,33 +3920,23 @@ function securityFlush(session,force = false) {
   if (counts.logout) stats.logoutAt = updatedAt;
   if (suspicious) Object.assign(stats,{riskAt:updatedAt,riskId:report.id,riskPoints:points,riskSevere:severe});
   session.nextFlush = Date.now()+SECURITY_INTERVAL;
-  const commit = () => {
-    if (!suspicious) {
-      const batch = writeBatch(db);
-      batch.set(report,activity);
-      batch.set(summary,stats,{merge:true});
-      return batch.commit();
-    }
-    return runTransaction(db,async transaction=>{
-      const [old,policy] = await Promise.all([transaction.get(summary),transaction.get(securityPolicyRef())]);
-      const prior = old.data() || {};
-      const hour = securityHourKey(Date.now());
-      const hourly = securityHourUpdate(prior,policy.data() || {},points-2*captureSignals,hour,updatedAt);
-      const priorStage = prior.hourKey === hour ? Number(prior.hourStage)||0 : 0;
-      const autoTier = hourly.hourStage > priorStage ? hourly.hourStage : 0;
-      transaction.set(report,{...activity,autoTier});
-      transaction.set(summary,{...stats,...hourly},{merge:true});
-    });
-  };
+  const commit = () => runTransaction(db,async transaction=>{
+    const [user,policy,old,already]=await Promise.all([transaction.get(doc(db,'users',session.uid)),transaction.get(securityPolicyRef()),transaction.get(summary),transaction.get(report)]);
+    if(already.exists())return;
+    const next=sparkUpdate(old.data()?.spark||{},{...activity,id:report.id},{...EXPERIENCE_DEFAULTS,...policy.data()},session.uid,Date.now(),updatedAt,securityMs(user.data()?.securityResetAt)||0);
+    transaction.set(report,{...activity,autoTier:0,dailyV2:true});
+    transaction.set(summary,{...stats,spark:next},{merge:true});
+    if(Array.isArray(policy.data()?.customRules)&&policy.data().customRules.length>2)transaction.set(doc(summary,"policyProof","current"),{lastEvent:report.id,updatedAt,custom:{r2:next.custom.r2,r3:next.custom.r3,r4:next.custom.r4}});
+  });
   session.inFlight = commit().then(() => {
     session.nextFlush = Date.now()+SECURITY_INTERVAL;
-    if (counts.login) {
-      try { sessionStorage.setItem(session.loginKey,session.authTime); } catch {}
+    session.retryDelay=0;session.syncError="";if (counts.login) {
+      try { djSessionStorage.setItem(session.loginKey,session.authTime); } catch {}
     }
   }).catch(error => {
-    session.pending = [...events,...session.pending].slice(0,80);
-    if (error.code !== "permission-denied") console.warn("Security activity report",error.code);
-    session.nextFlush = Date.now()+SECURITY_INTERVAL;
+    if(securitySession===session)session.pending = [...events,...session.pending].slice(0,80);
+    console.warn("Security activity report",error.code);session.retryDelay=Math.min(60000,Math.max(5000,(session.retryDelay||2500)*2));session.syncError=error.code||error.message;if(!session.errorShownAt||Date.now()-session.errorShownAt>60000){session.errorShownAt=Date.now();toast("Security sync failed. Check connection and reload; the event will retry.","err");}
+    session.nextFlush = Date.now()+session.retryDelay;
   }).finally(() => {
     session.inFlight = null;
     securitySchedule(session,0);
@@ -4077,7 +3955,7 @@ async function securityLogOut() {
     await securityFlush(session,true);
   };
   if (navigator.onLine) await Promise.race([flush(),new Promise(resolve => setTimeout(resolve,650))]);
-  try { sessionStorage.removeItem(session.loginKey); } catch {}
+  try { djSessionStorage.removeItem(session.loginKey); } catch {}
 }
 
 function securityBankRequest() {
@@ -4108,7 +3986,7 @@ function securityProtect(scope) {
     const section = ex?.sections[ex.si];
     const current = section?.questions[ex.qi];
     if (current && !surface.dataset.djQuestion) {
-      surface.dataset.djSet = current.set || ex.set?.idx || "";
+      surface.dataset.djSet = current.extraBankIdx || current.set || ex.set?.idx || "";
       surface.dataset.djQuestion = `${current.section || section.key}:${(current.originalIndex ?? ex.qi)+1}`;
     }
     if (!surface.hasAttribute("data-dj-protected")) {
@@ -4142,7 +4020,7 @@ function securityEditable(target) {
 
 document.addEventListener("contextmenu",event => {
   if (!securityStudent() || !securityBoundary(event.target) || securityEditable(event.target)) return;
-  event.preventDefault();
+  event.preventDefault();securityRecord("menu","Context menu on protected content");
 },true);
 
 document.addEventListener("dragstart",event => {
@@ -4169,7 +4047,7 @@ for (const kind of ["copy","cut","paste","selectstart"]) {
     const boundary = securityBoundary(event.target) || securityBoundary(anchor?.parentElement);
     if (!boundary) return;
     event.preventDefault();
-    if (kind === "copy" || kind === "cut") securityRecord("copy");
+    if (kind === "copy" || kind === "cut") securityRecord("copy");else if(kind==="paste")securityRecord("paste");
   },true);
 }
 
@@ -4185,7 +4063,7 @@ window.addEventListener("keydown",event => {
   if (event.repeat) return;
   if (key === "s" && event.target instanceof Element && event.target.closest("img,.image-viewer")) {
     securityRecord("imageSave","Save shortcut");
-  } else if (key !== "v") {
+  } else if(key==="v"){securityRecord("paste","Paste shortcut on protected content");} else if (key !== "v") {
     securityRecord(key === "c" || key === "x" ? "copy" : "shortcut",
       key === "s" ? "Save shortcut" : key === "u" ? "View source shortcut" : "");
   }
@@ -4226,7 +4104,7 @@ function securityCaptureGroups(events) {
   for (const event of events) {
     const capture = securityCaptureData(event);
     if (!capture) continue;
-    const set = Number.isInteger(capture.set) && defaultSets[capture.set] ? capture.set : 0;
+    const set = Number.isInteger(capture.set) && capture.set>0 && capture.set<=999999 ? capture.set : 0;
     let group = groups.get(set);
     if (!group) {
       group = {set,signals:0,total:null,questions:new Map(),methods:new Map(),screens:new Map()};
@@ -4275,12 +4153,12 @@ function securityCaptureContext(method) {
   const groups = new Map();
   for (const card of cards) {
     const set = Number(card.dataset.djSet) || fallbackSet;
-    if (!defaultSets[set]) continue;
+    if (!Number.isInteger(set)||set<1) continue;
     if (!groups.has(set)) groups.set(set,new Set());
     const question = card.dataset.djQuestion;
     if (question && groups.get(set).size < 8) groups.get(set).add(question);
   }
-  if (!groups.size && screen === "result" && defaultSets[fallbackSet]) groups.set(fallbackSet,new Set());
+  if (!groups.size && screen === "result" && fallbackSet>0) groups.set(fallbackSet,new Set());
   if (!groups.size) return null;
   // A capture may intersect multiple sets on the bookmarks screen, and only the visible cards are counted.
   return [...groups].slice(0,3).map(([set,questions]) => {
@@ -4293,9 +4171,8 @@ function securityCaptureContext(method) {
 function securityObserveCapture(method) {
   const contexts = securityCaptureContext(method);
   if (!contexts) return;
-  for (const capture of contexts) {
-    securityRecord("imageSave","Browser-observed capture signal",capture);
-  }
+  const capture = contexts[0];
+  if(experienceConfig.captureAutoWarn!==false)toast(CAPTURE_RULES_MESSAGE,"warn");securityRecord("imageSave","Browser-observed capture signal",capture);
 }
 
 function securityPrintScreen(event) {
@@ -4306,47 +4183,11 @@ function securityPrintScreen(event) {
 window.addEventListener("keydown",securityPrintScreen,true);
 window.addEventListener("keyup",securityPrintScreen,true);
 
-function securityTouchStart(event) {
-  if (!event.isTrusted || !securityStudent() || !SECURITY_SCREENS.has(state.screen)) return;
-  const now = performance.now();
-  if (event.touches.length === 1 || (!securityTouchGesture && event.touches.length === 3)) {
-    securityTouchGesture = {session:securitySession, began:now,screen:state.screen};
-  }
-  const gesture = securityTouchGesture;
-  if (!gesture || gesture.session !== securitySession || gesture.screen !== state.screen) return;
-  if (event.touches.length > 3 || now-gesture.began > 150) {
-    securityTouchGesture = null;
-    return;
-  }
-  if (event.touches.length === 3) {
-    gesture.points = Array.from(event.touches,touch=>({id:touch.identifier,x:touch.clientX,y:touch.clientY}));
-    gesture.occurredOnContent = Boolean(securityBoundary(event.target));
-  }
-}
+function securityTouchStart(event){if(!event.isTrusted||!securityStudent()||!SECURITY_SCREENS.has(state.screen)||securityEditable(event.target))return;const now=performance.now();if(event.touches.length===1||!securityTouchGesture&&event.touches.length===3)securityTouchGesture={session:securitySession,began:now,screen:state.screen};const g=securityTouchGesture;if(!g||g.session!==securitySession||g.screen!==state.screen)return;if(event.touches.length>3||now-g.began>240){securityTouchGesture=null;return;}if(event.touches.length===3){g.points=Array.from(event.touches,t=>({id:t.identifier,x:t.clientX,y:t.clientY}));g.occurredOnContent=Boolean(securityBoundary(event.target));if(g.occurredOnContent&&!g.counted&&validCaptureContact(g.points)){g.counted=true;securityObserveCapture('three-finger');}}}
 
-function securityTouchMove(event) {
-  const gesture = securityTouchGesture;
-  if (!event.isTrusted || !gesture?.points || !gesture.occurredOnContent ||
-    gesture.session !== securitySession || gesture.screen !== state.screen || event.touches.length !== 3) return;
-  if (performance.now()-gesture.began > 750) {
-    securityTouchGesture = null;
-    return;
-  }
-  const current = new Map(Array.from(event.touches,touch=>[touch.identifier,touch]));
-  const movement = gesture.points.map(point=>{
-    const touch = current.get(point.id);
-    return touch ? {dx:touch.clientX-point.x,dy:touch.clientY-point.y} : {dx:Infinity,dy:0};
-  });
-  if (movement.some(move=>Math.abs(move.dx)>36 || move.dy < -8)) {
-    securityTouchGesture = null;
-    return;
-  }
-  if (movement.every(move=>move.dy>=72) &&
-    Math.max(...movement.map(move=>move.dy))-Math.min(...movement.map(move=>move.dy)) <= 40) {
-    securityTouchGesture = null;
-    securityObserveCapture("three-finger");
-  }
-}
+
+function securityTouchMove(event){const g=securityTouchGesture;if(!event.isTrusted||!g?.points||!g.occurredOnContent||g.session!==securitySession||g.screen!==state.screen)return;const result=classifyCaptureSwipe(g.points,Array.from(event.touches),performance.now()-g.began);if(result==='reject')securityTouchGesture=null;else if(result==='signal'){securityTouchGesture=null;if(!g.counted)securityObserveCapture('three-finger');}}
+
 
 const securityTouchOptions = {capture:true,passive:true};
 document.addEventListener("touchstart",securityTouchStart,securityTouchOptions);
@@ -4421,9 +4262,7 @@ function securityObserveFingerCount(event) {
   session.fingerTouch = {entry,key,started:performance.now()};
 }
 
-for (const name of ["touchstart","touchend","touchcancel"]) {
-  document.addEventListener(name,securityObserveFingerCount,securityTouchOptions);
-}
+// Contact signals are reported once by securityTouchStart; historical telemetry readers remain.
 document.addEventListener("visibilitychange",()=>{
   if (document.visibilityState === "hidden") securityFinishFingerTouch(securitySession,true);
 });
@@ -4447,21 +4286,20 @@ const securityRisk = row => Number(row.riskPoints)||0;
 function securityAdminHTML() {
   return `<section class="card dj-security">
     <div class="flex-between"><h3>Content security</h3><button type="button" id="securityRefresh" class="btn btn-ghost btn-sm">Refresh</button></div>
-    <div class="dj-security-stats" id="securityStats" aria-live="polite">Loading activity totals…</div>
-    <form id="securityPolicyForm" class="dj-security-actions">
+    <div class="dj-security-stats" id="securityStats" aria-live="polite">Use Refresh to load activity totals.</div>
+    <form hidden id="securityPolicyForm" class="dj-security-actions">
       <label><input type="checkbox" name="autoWarn"> Auto warning</label>
       <label><input type="checkbox" name="autoBlock"> Auto temporary block</label>
       <button type="submit" class="btn btn-primary btn-sm" disabled>Save automation</button>
     </form>
-    <p class="muted small">Automation is enforced by Firestore when student reports arrive, including when this tab is closed. Points reset at the start of each Nepal clock hour. 3 points: warning. 5 points: 1-hour block. 8 points: 24-hour block. Each recorded three-finger touch adds 1 point.</p>
+    <p class="muted small">Daily capture policy and custom automation: configure in App &amp; rewards. Three-finger contact / PrintScreen signals are browser observations, not proof of a screenshot. Publish the included Spark Firestore rules for automation.</p>
     <p id="securityStatus" class="muted small" role="status"></p>
   </section>
-  <section class="card dj-security mt-2"><h3>Recent security alerts</h3><div id="securityAlerts">Loading alerts…</div></section>
+  <section class="card dj-security mt-2" id="automaticBlockCard"><button type="button" class="btn btn-primary" id="securityAutoBlocks">Load recent automatic blocks</button><div id="securityAutoBlockedList" aria-live="polite"></div></section><section class="card dj-security mt-2"><button type="button" class="btn btn-ghost" id="loadSecurityAlerts">Load recent security alerts</button><div id="securityAlerts"></div></section>
   <section class="card dj-security mt-2"><h3>Live active students</h3><p class="muted small">Browser seen in the last 7 minutes.</p><div id="securityLive">Loading presence…</div></section>
   <section class="card dj-security mt-2"><h3>Blocked students</h3><div id="securityBlockedList">Loading restrictions…</div>
   <button class="btn btn-ghost btn-sm mt-1" id="securityMoreBlocked">Next restrictions</button>
-  <button type="button" class="btn btn-ghost btn-sm mt-1" id="securityAutoBlocks">Load recent automatic blocks</button>
-  <div id="securityAutoBlockedList" aria-live="polite"></div></section>`;
+</section>`;
 }
 
 function securityCloseAdmin() {
@@ -4505,8 +4343,8 @@ function securityBindAdmin() {
   const reports = collection(db,"securityActivity");
   panel.unsubscribe.push(onSnapshot(securityPolicyRef(),snap => {
     panel.policy = {...SECURITY_POLICY,...snap.data()};
-    form.elements.autoWarn.checked = panel.policy.autoWarn;
-    form.elements.autoBlock.checked = panel.policy.autoBlock;
+    form.elements.autoWarn.checked = panel.policy.captureAutoWarn !== false;
+    form.elements.autoBlock.checked = panel.policy.captureAutoBlock !== false;
     form.querySelector("button").disabled = false;
   },fail));
   const alertsQuery = query(reports,orderBy("riskAt","desc"),limit(25));
@@ -4522,8 +4360,8 @@ function securityBindAdmin() {
     panel.presence = snap.docs.map(item => ({uid:item.id,...item.data()}));
     showPresence();
   }
-  panel.unsubscribe.push(onSnapshot(alertsQuery,applyAlerts,fail));
-  panel.unsubscribe.push(onSnapshot(presenceQuery(),applyPresence,fail));
+  $("loadSecurityAlerts").onclick=async()=>{const b=$("loadSecurityAlerts");b.disabled=true;try{applyAlerts(await getDocsFromServer(alertsQuery));}catch(e){fail(e);}finally{b.disabled=false;}};
+  // Presence is read only by explicit Refresh.
   panel.presenceTimer = setInterval(showPresence,30000);
 
   async function totals() {
@@ -4587,38 +4425,13 @@ function securityBindAdmin() {
     const save = form.querySelector("button");
     save.disabled = true;
     try {
-      await setDoc(securityPolicyRef(),{autoWarn:form.elements.autoWarn.checked,autoBlock:form.elements.autoBlock.checked});
+      await setDoc(securityPolicyRef(),{captureAutoWarn:form.elements.autoWarn.checked,captureAutoBlock:form.elements.autoBlock.checked},{merge:true});
+      experienceConfig.captureAutoWarn=form.elements.autoWarn.checked;experienceConfig.captureAutoBlock=form.elements.autoBlock.checked;
       status.textContent = "Automation settings saved.";
     } catch (error) { fail(error); }
     finally { save.disabled = false; }
   };
-  $("securityAutoBlocks").onclick = async () => {
-    const button = $("securityAutoBlocks");
-    const root = $("securityAutoBlockedList");
-    button.disabled = true;
-    root.textContent = "Loading recent automatic blocks…";
-    try {
-      const now = Date.now();
-      const pages = await Promise.all([["autoShortAt",1],["autoLongAt",24]].map(([key,hours])=>
-        getDocsFromServer(query(reports,where(key,">",new Date(now-hours*SECURITY_HOUR_MS)),orderBy(key,"desc"),limit(15)))));
-      const candidates = new Map(pages.flatMap(page=>page.docs.map(item=>[item.id,item.data()])));
-      const rows = await Promise.all([...candidates].map(async ([uid,activity])=>{
-        const profile = (await getDocFromServer(doc(db,"users",uid))).data();
-        return {uid,profile,until:securityEffectiveUntil({securityResetAt:profile?.securityResetAt},activity)};
-      }));
-      if (securityAdminPanel !== panel || !root.isConnected) return;
-      const active = rows.filter(row=>row.profile && row.until>Date.now()).sort((a,b)=>b.until-a.until);
-      root.innerHTML = active.map(({uid,profile,until})=>
-        `<div class="dj-security-row"><div><b>${esc(profile.name || profile.email || securityCode(uid))}</b>
-        <p class="small muted">Automatic block until ${securityWhen(until)}</p></div>${securityViewButton(uid)}</div>`).join("")
-        || "<p>No recent automatic blocks are active.</p>";
-      securityBindProfiles(root);
-    } catch (error) {
-      if (root.isConnected) root.textContent = "Automatic blocks unavailable: "+error.message;
-    } finally {
-      button.disabled = false;
-    }
-  };
+  $("securityAutoBlocks").onclick = () => sparkAdminBlocks($("securityAutoBlockedList"),$("securityAutoBlocks"));
   panel.refresh = () => Promise.all([totals(),blocked(true)]);
   const refreshButton = $("securityRefresh");
   refreshButton.onclick = async () => {
@@ -4638,7 +4451,7 @@ function securityBindAdmin() {
     }
   };
   $("securityMoreBlocked").onclick = () => void blocked();
-  panel.refresh();
+  $("securityLive").textContent="Use Refresh to load presence.";$("securityBlockedList").textContent="Use Refresh to load restrictions.";const c=$("automaticBlockCard");if(c){c.parentElement.prepend(c);c.after($("loadSecurityAlerts").closest("section"));}
 }
 
 function securityAction(uid,action,message = "",minutes = 30) {
@@ -4658,9 +4471,11 @@ function securityAction(uid,action,message = "",minutes = 30) {
     });
     if (action === "temporary-block") {
       if (current.status === "blocked") throw new Error("Unblock the permanent restriction first.");
+      patch.securityBlockReason = message || experienceConfig.temporaryReason;
       patch.securityBlockUntil = new Date(Date.now()+minutes*60000);
     }
     if (action === "permanent-block" || action === "unblock") {
+      patch.securityBlockReason = action === "unblock" ? "" : (message || experienceConfig.permanentReason);
       patch.status = action === "unblock" ? "active" : "blocked";
       patch.securityBlockUntil = null;
       if (action === "unblock") patch.securityResetAt = createdAt;
@@ -4678,9 +4493,9 @@ function securityCaptureReportHTML(events) {
   const groups = securityCaptureGroups(events);
   if (!groups.length) return "";
   return groups.map(group => {
-    const set = group.set
+    const set = defaultSets[group.set]
       ? `Set ${setNumber(group.set)} · ${GROUPS[groupFor(group.set)].label}`
-      : "Unknown set";
+      : group.set ? `Additional test ${group.set}` : "Unknown set";
     const questionRefs = [...group.questions].sort(([a],[b])=>a.localeCompare(b,"en",{numeric:true}));
     const sources = [...group.screens].map(([screen,n])=>`${SECURITY_SCREEN_LABELS[screen]} ×${n}`).join(", ");
     const methods = [...group.methods].map(([method,n])=>`${SECURITY_CAPTURE_METHODS[method]} ×${n}`).join(", ");
@@ -4835,3 +4650,344 @@ if("serviceWorker" in navigator) navigator.serviceWorker.register("./sw.js").cat
 // Refresh expiry notices while the app is open, and when returning to the tab.
 setInterval(updateRenewalNotice, 30000);
 document.addEventListener("visibilitychange", () => { if (!document.hidden) updateRenewalNotice(); });
+/* Dream Japan v5 additions. Original official-set exam/payment flows remain in place. */
+const EXPERIENCE_DEFAULTS={rulesVersion:1,rules:"Respect other learners. Do not copy, record, share or sell test questions. Keep your account private. Browser capture signals may lead to a temporary restriction. Contact admin if a restriction is incorrect.",temporaryReason:"Your account is temporarily restricted because the security policy was triggered.",permanentReason:"Your account has been blocked by the administrator. Contact support for details.",captureReason:"Repeated possible screenshot signals were observed. Please follow the app rules.",warningMessage:"Please do not screenshot, copy or share test questions.",referralMessage:"Join Dream Japan using my referral code {code}. After your first verified premium purchase, we each receive NPR {amount} reward credit.",captureAutoBlock:false,captureAutoWarn:true,captureThresholds:[3,5,7],captureMinutes:[60,720,1440],customRules:[]};
+let experienceConfig={...EXPERIENCE_DEFAULTS},experienceSession=null,ttsPlayback=null;
+const experienceCall=(name,data={})=>sparkCall(name,data);
+
+
+function resetExperienceSession(){for(const unsub of experienceSession?.stops||[])unsub();experienceSession=null;state.combinedLeaderboard=[];$("djNotifications")?.remove();$("installBanner")?.remove();}
+function experienceGate(root){
+ if(!state.user||!state.profile||state.isAdmin)return false;
+ if(experienceSession?.uid!==state.user.uid)void loadExperienceSession();
+ const s=experienceSession;
+ if(!state.authoritativeProfile||!s?.ready){if(!s?.error){root.innerHTML=renderLoading();return true;}root.innerHTML='<main class="wrap page-space"><section class="card"><div class="spinner" role="status" aria-label="Connecting"></div><h2>Welcome to Dream Japan</h2><p>'+esc(s?.error?'We could not connect. Please retry.':'Preparing your learning space…')+'</p><button class="btn btn-primary" id="retryRules">Retry</button><button class="btn btn-ghost" id="rulesLogout">Logout</button></section></main>';$('retryRules').onclick=async()=>{try{await freshProfile();state.authoritativeProfile=true;await loadExperienceSession(true);render();}catch(e){toast(e.message,'err');}};$('rulesLogout').onclick=logout;return true;}
+ if(s.agreement?.version >= (experienceConfig.requiredRulesVersion||experienceConfig.rulesVersion))return false;
+ root.innerHTML='<main class="wrap page-space"><section class="card dj-agreement"><h2>Welcome to Dream Japan</h2><p>Please read the app rules.</p><div class="dj-rules" tabindex="0">'+esc(experienceConfig.rules)+'</div><label class="dj-check"><input type="checkbox" id="acceptAppRules"> I agree to these rules.</label><button class="btn btn-primary btn-block" id="saveAppAgreement" disabled>Agree and continue</button><button class="btn btn-ghost" id="rulesLogout">Logout</button></section></main>';
+ $('acceptAppRules').onchange=e=>$('saveAppAgreement').disabled=!e.target.checked;$('rulesLogout').onclick=logout;
+ $('saveAppAgreement').onclick=async()=>{const version=experienceConfig.rulesVersion,b=$('saveAppAgreement');b.disabled=true;try{await setDoc(doc(db,'users',s.uid,'agreements','current'),{version,acceptedAt:serverTimestamp()});if(experienceSession!==s)return;s.agreement={version};render();}catch(e){toast(e.message,'err');b.disabled=false;}};return true;
+}
+async function loadExperienceSession(retry=false){
+ const uid=state.user?.uid;if(!uid||!state.profile)return;
+ if(experienceSession?.uid===uid&&!retry)return experienceSession.pending;
+ for(const stop of experienceSession?.stops||[])stop();
+ const s=experienceSession={uid,ready:false,stops:[],reviews:[],notifications:[],ai:[],referral:null};
+ s.pending=(async()=>{try{const [config,agreement]=await Promise.all([getDocFromServer(doc(db,'appConfig','experience')),getDocFromServer(doc(db,'users',uid,'agreements','current'))]);if(experienceSession!==s)return;experienceConfig={...EXPERIENCE_DEFAULTS,...config.data()};applyExperienceLabels();s.agreement=agreement.data();s.ready=true;void applyInviteLink(s);
+  s.stops.push(onSnapshot(doc(db,'appConfig','experience'),{includeMetadataChanges:true},snap=>{if(experienceSession!==s||snap.metadata.fromCache||snap.metadata.hasPendingWrites)return;experienceConfig={...EXPERIENCE_DEFAULTS,...snap.data()};applyExperienceLabels();if(s.agreement?.version<(experienceConfig.requiredRulesVersion||experienceConfig.rulesVersion)){stopAudio();if(state.exam){saveExamState(state.exam);clearInterval(state._tick);}closeModal();render();}},e=>console.warn('Rules update unavailable',e.code)));
+  // Optional content never delays the account gate or home render.
+  void getDocs(query(collection(db,'publicReviews'),orderBy('publishedAt','desc'),limit(12))).then(snap=>{if(experienceSession!==s)return;s.reviews=snap.docs.map(d=>({id:d.id,...d.data()}));mountFeedback();}).catch(()=>{});
+  s.noticeChannels=new Map();for(const target of ['all',uid])s.stops.push(onSnapshot(query(collection(db,'appNotifications'),where('targetUid','==',target),where('active','==',true),limit(100)),snap=>{if(experienceSession!==s)return;s.noticeChannels.set(target,snap.docs.map(d=>({id:d.id,...d.data()})));s.notifications=[...s.notifications.filter(n=>n.localSecurity),...[...s.noticeChannels.values()].flat()];s.noticeError='';mountNotifications();mountHomeNotices();},e=>{s.noticeError=e.code||e.message;console.warn('Notifications unavailable',e.code);toast('Updates could not load. Check your connection and retry.','warn');}));
+  const timer=setInterval(()=>{mountNotifications();mountHomeNotices();const b=$('blockRemaining');if(b){const seconds=Math.max(0,Math.ceil((securityCurrentUntil(state.profile)-Date.now())/1000));b.textContent=Math.floor(seconds/3600)+'h '+Math.floor(seconds%3600/60)+'m '+seconds%60+'s';}},1000);s.stops.push(()=>clearInterval(timer));
+  if(!state.exam&&!state.practice)render();
+ }catch(e){if(experienceSession!==s)return;s.error=e.message;s.ready=false;render();}})();return s.pending;
+}
+function testHubCard(title,detail,action){return '<button class="home-series-button" '+action+'><span class="home-collection-icon">'+homeIcon("book")+'</span><span class="home-collection-copy"><strong>'+title+'</strong><small>'+detail+'</small></span><span class="home-collection-arrow">'+homeIcon("arrow")+'</span></button>';}
+function renderTestsHub(){return topbarHTML()+'<main class="wrap page-space"><p class="home-kicker">YOUR PRACTICE LIBRARY</p><h2 class="mb-3">Mock tests</h2><div class="home-collections">'+testHubCard('December – January Mock Test','Choose a set','data-series="'+DEC+'"')+testHubCard('October – November Mock Test','Choose a set','data-series="'+OCT+'"')+testHubCard('Past Mock Tests','Imported sets & previous Google Forms','data-go="past-sets"')+testHubCard('Random Mock Tests','50 questions · 12 vocabulary, 12 conversation, 13 listening, 13 reading','id="startRandomMock"')+testHubCard('Section practice','50 random questions in each section','data-go="practice"')+testHubCard('AI Mock Tests','Same exam format · Japanese listening','data-go="ai-tests"')+'</div></main>'+bottomNavHTML('tests');}
+function shuffleQuestions(rows){const a=structuredClone(rows);for(let i=a.length-1;i>0;i--){const j=crypto.getRandomValues(new Uint32Array(1))[0]%(i+1);[a[i],a[j]]=[a[j],a[i]];}return a;}
+async function assertExperienceAccess(access='free'){
+ const uid=requireSession();await loadExperienceSession();if(state.isAdmin)return state.profile;
+ if(!experienceSession?.ready||experienceSession.agreement?.version<(experienceConfig.requiredRulesVersion||experienceConfig.rulesVersion))throw Error('Please agree to the app rules.');
+ const [p,activity]=await Promise.all([freshProfile(),getDocFromServer(securityActivityRef(uid))]);if(securitySession?.uid===uid){securitySession.activity=activity.data();securitySession.spark=activity.data()?.spark;}if(state.user?.uid!==uid||p.status!=='active'||securityIsBlocked(p))throw Error('Account unavailable.');await getDocFromServer(doc(db,'accessProbes',uid));
+ if(access!=='free')await checkFreeAccess(p);return p;
+}
+async function mixedQuestionPool(){
+ await assertExperienceAccess();const [,extra]=await Promise.all([readCatalog(true),getDocFromServer(doc(db,'appConfig','officialExtras'))]),allowed=ALL_SET_IDS.filter(idx=>visibleSet(idx)&&canUseSet(idx)),additional=(extra.data()?.sets||[]).filter(m=>m.isPublished&&(m.access==='free'||hasPremium()||state.isAdmin));
+ if(allowed.some(idx=>setMeta(idx).access!=='free')||additional.some(m=>m.access!=='free'))await checkFreeAccess(state.profile);
+ if(allowed.some(idx=>groupFor(idx)===OCT)&&!catalog.legacySplit&&!groupSetIds(OCT).every(i=>visibleSet(i)&&canUseSet(i)))throw Error('Some practice sources need an access update. Please contact support.');
+ const key='section-pool:'+JSON.stringify([catalog.legacySplit,allowed.map(i=>[i,setMeta(i).version,setMeta(i).access]),additional.map(m=>[m.id,m.version,m.access])]);
+ return memoRead(key,async()=>{const rows=[];let legacy=null;for(const idx of allowed){if(groupFor(idx)===OCT&&!catalog.legacySplit){legacy ||=await readLegacyBank();rows.push(...legacy.filter(r=>r.set===idx));}else rows.push(...await readSetRows(idx));}const questions=buildSets(rows).flatMap(set=>set.sections.flatMap(sec=>sec.questions));for(const meta of additional){const bank=await readExtraBank('official',meta.id);questions.push(...bank.sections.flatMap(s=>s.questions));}return uniqueQuestions(questions);},PUBLIC_CACHE_TTL);
+}
+async function startRandomMock(){return onceJob('random-mock',async()=>{const uid=requireSession(),originScreen=state.screen;showPreparing('Random Mock Test','Preparing 50 questions…');try{await assertExperienceAccess();const meta=await getDocFromServer(doc(db,'appConfig','pastTests')),permitted=(meta.data()?.sets||[]).filter(s=>s.isPublished&&(s.access==='free'||hasPremium()||state.isAdmin));if(!permitted.length)throw Error('No accessible past question sets are available yet.');const banks=[];for(const item of permitted)banks.push(await readExtraBank('past',item.id));if(state.user?.uid!==uid||state.screen!==originScreen)return;const counts=[12,12,13,13],used=new Set();const sections=SECTIONS.map((s,i)=>{const pool=shuffleQuestions(banks.flatMap(b=>b.sections.find(sec=>sec.key===s.key)?.questions||[])).filter(q=>{const key=JSON.stringify([q.q,q.p,q.img,q.au,q.o]);if(used.has(key))return false;used.add(key);return true;});if(pool.length<counts[i])throw Error(s.name+' has '+pool.length+' different questions; '+counts[i]+' are needed.');return {...s,count:counts[i],questions:pool.slice(0,counts[i])};});launchExtraExam({idx:900001,name:'Random Mock Test',duration:60,totalMarks:250,passMarks:200,version:1,source:'past',extraId:'random',sources:banks.filter(b=>sections.some(s=>s.questions.some(q=>q.extraBankId===b.extraId))).map(b=>({id:b.extraId,version:b.version})),sections});}catch(e){toast(e.message,'err');}finally{closeModal();}});}
+function launchExtraExam(set){const sections=structuredClone(set.sections);state.exam={set,setIdx:set.idx-1,sections,attemptId:uuid(),si:0,qi:0,left:set.duration*60,paused:false,answeredCount:0,maxReachable:0,startedAt:Date.now()};acquireExamLock(set.idx-1);saveExamState(state.exam);startTimer();void bumpStreak();closeModal();navigate('exam');}
+async function resumeExtraExam(saved){try{const set=saved.snapshot;if(!set?.sections?.length||saved.uid!==state.user?.uid)throw Error('Saved test unavailable.');if(set.extraId==='random'){for(const source of set.sources||[]){const current=await readExtraBank('past',source.id);if(current.version!==source.version)throw Error('A source set changed. Start again.');}}else{const latest=await readExtraBank(set.source==='past'?'past':set.source==='official'?'official':'ai',set.extraId||set.aiId);if(latest.version!==set.version)throw Error('The set changed. Please start again.');}if(state.user?.uid!==saved.uid)return;const sections=set.sections.map((s,si)=>({...s,questions:s.questions.map((q,qi)=>({...q,sel:saved.answers?.[si]?.[qi]??undefined,played:saved.played?.[si]?.[qi]||0,locked:!!saved.locked?.[si]?.[qi]}))}));state.exam={...saved,set,sections,paused:false,left:Math.max(0,set.duration*60-(Date.now()-saved.startedAt)/1000),answeredCount:sections[saved.si||0].questions.filter(q=>q.sel!==undefined).length,maxReachable:saved.maxReachable||0};acquireExamLock(saved.setIdx);startTimer();render();}catch(e){clearExamState();replaceNavigate('tests');toast(e.message,'err');}}
+async function saveExtraResult(result){const uid=requireSession(),ref=doc(db,'users',uid,'extraResults',result.attemptId),old=await getDocFromServer(ref);if(!old.exists())await setDoc(ref,{...compactExtraResult(result),savedAt:serverTimestamp(),cloudSaved:true});if(state.user?.uid!==uid)return;result.cloudSaved=true;saveResult(result);return result;}
+function renderAIList(){const sets=experienceSession?.ai||[];return topbarHTML()+'<main class="wrap page-space"><button class="btn btn-ghost" data-go="tests">← Tests</button><h2 class="mt-2 mb-2">AI Mock Tests</h2>'+sets.filter(s=>s.isPublished||state.isAdmin).map(s=>'<button class="set-card" data-ai-start="'+esc(s.id)+'"><span class="set-kana">AI</span><span class="set-info"><strong>'+esc(s.name)+'</strong><em>'+s.duration+' min · '+s.totalMarks+' marks</em></span><span class="badge badge-prem">'+(s.isPublished?(s.access==='free'?'Free':'Premium'):'Draft')+'</span></button>').join('')+(sets.some(s=>s.isPublished)?'':'<div class="card">'+(experienceSession?.aiLoaded?'No AI tests available yet.':experienceSession?.aiError||'Loading…')+'</div>')+'<button class="btn btn-ghost" id="retryAIList">Refresh</button></main>'+bottomNavHTML('tests');}
+async function loadAIList(force=false){const s=experienceSession;if(!s||s.aiLoading||!force&&(s.aiLoaded||s.aiError))return;s.aiLoading=true;try{const snap=await getDocFromServer(doc(db,'appConfig','aiTests'));if(experienceSession!==s)return;s.ai=snap.data()?.sets||[];s.aiLoaded=true;s.aiError='';}catch(e){s.aiError='Unable to load tests. Tap Refresh to retry.';}finally{s.aiLoading=false;if(experienceSession===s&&state.screen==='ai-tests')render();}}
+async function startAIMock(id){return onceJob('ai-start',async()=>{const uid=requireSession(),screen=state.screen;showPreparing('AI Mock Test','Preparing questions…');try{const set=await readExtraBank('ai',id);if(state.user?.uid!==uid||state.screen!==screen)return;launchExtraExam(set);}catch(e){toast(e.message,'err');}finally{closeModal();}});}
+function speakJapanese(q,unlimited){
+ if(ttsPlayback?.q===q){stopJapaneseSpeech();if($('playBtn'))$('playBtn').textContent='Play';return;}
+ if(!('speechSynthesis' in window))return toast('Speech unavailable. Please use a device with Japanese speech support.','err');
+ stopAudio();const speech=new SpeechSynthesisUtterance(q.au.slice(4));speech.lang='ja-JP';speech.rate=.85;
+ const token=ttsPlayback={speech,q,counted:false};const paint=text=>{if($('playBtn')){$('playBtn').textContent=text;$('playBtn').disabled=false;}};
+ const end=()=>{if(ttsPlayback!==token)return;clearTimeout(token.timer);ttsPlayback=null;paint('Play');if($('audioLeft'))$('audioLeft').textContent=unlimited?'Unlimited practice':Math.max(0,MAX_PLAYS-(q.played||0))+' plays left';};
+ speech.onstart=()=>{if(ttsPlayback!==token)return;token.counted=true;clearTimeout(token.timer);q.played=(q.played||0)+1;if(state.exam)saveExamState(state.exam);paint('Stop');};speech.onend=end;speech.onerror=e=>{end();if(!['canceled','interrupted'].includes(e.error))toast('Speech failed. Check Japanese voice availability and tap Play again.','err');};
+ const begin=()=>{if(ttsPlayback!==token)return;const voices=speechSynthesis.getVoices(),japanese=voices.filter(v=>/^ja(?:-|_)/i.test(v.lang));if(!japanese.length){end();toast('Japanese voice unavailable. Enable a Japanese voice in device speech settings, then retry.','warn');return;}speech.voice=japanese.find(v=>v.localService)||japanese[0];paint('Preparing…');speechSynthesis.resume();speechSynthesis.speak(speech);token.timer=setTimeout(()=>{if(ttsPlayback===token&&!token.counted){end();speechSynthesis.cancel();toast('Tap Play again to start speech.','warn');}},10000);};
+ if(speechSynthesis.getVoices().length)begin();else{paint('Loading voice…');const ready=()=>{clearTimeout(token.voiceTimer);speechSynthesis.removeEventListener('voiceschanged',ready);begin();};token.voiceListener=ready;speechSynthesis.addEventListener('voiceschanged',ready);token.voiceTimer=setTimeout(ready,1800);}
+}
+function stopJapaneseSpeech(){const t=ttsPlayback;ttsPlayback=null;if(t){clearTimeout(t.timer);clearTimeout(t.voiceTimer);if(t.voiceListener)speechSynthesis.removeEventListener('voiceschanged',t.voiceListener);}if('speechSynthesis' in window)speechSynthesis.cancel();}
+if('speechSynthesis' in window){speechSynthesis.getVoices();speechSynthesis.addEventListener('voiceschanged',()=>speechSynthesis.getVoices());}
+function mountFeedback(){if(state.screen!=='home')return;const main=document.querySelector('.home-main');if(!main)return;let host=$('djFeedback');if(!host){host=document.createElement('section');host.id='djFeedback';main.append(host);}host.innerHTML='<div class="home-section-title"><h3>Student experiences</h3></div><div class="dj-feedback-grid">'+((experienceSession?.reviews||[]).map(r=>'<article class="card"><p class="dj-stars" aria-label="'+Math.min(5,Math.max(1,Number(r.rating)||1))+' out of 5 stars">'+'★'.repeat(Math.min(5,Math.max(1,Number(r.rating)||1)))+'</p><p>'+esc(r.text)+'</p><strong>'+esc(r.name)+'</strong></article>').join('')||'<p class="muted">Student experiences will appear here.</p>')+'</div>';}
+function mountNotifications(){const s=experienceSession;if(!s||!state.user)return;let host=$('djNotifications');if(!host){host=document.createElement('aside');host.id='djNotifications';host.className='dj-notifications';host.setAttribute('aria-live','polite');document.body.append(host);}host.hidden=state.isAdmin||!!document.querySelector('#modal.show');const rows=s.notifications.filter(n=>n.placement!=='home'&&noticeEligible(n)).sort((a,b)=>Number(!!b.localSecurity)-Number(!!a.localSecurity)||securityMs(b.createdAt)-securityMs(a.createdAt));const sig=JSON.stringify(rows);if(host.dataset.signature===sig)return;host.dataset.signature=sig;host.innerHTML=rows.map(n=>'<article class="card dj-notice notice-'+(n.type==='invite'?'invite':n.type==='warning'?'warning':'announcement')+'">'+noticeCardBody(n)+'</article>').join('');bindNoticeButtons(host,rows);}
+
+
+function profileExperienceHTML(){return '<button type="button" class="btn btn-block invite-earn" id="openInvite"><span aria-hidden="true">✦</span> '+(experienceConfig.referralEnabled===false?'Invite friend · Rewards paused':'Invite friend and earn both RS.'+rewardAmount(experienceConfig))+' <span aria-hidden="true">↗</span></button>';}
+
+async function mountProfileExperience(){if(!$('djProfileExperience')){const profile=document.querySelector('.profile-actions');if(!profile)return;const host=document.createElement('div');host.id='djProfileExperience';host.innerHTML=profileExperienceHTML();profile.before(host);}if($('openInvite'))$('openInvite').onclick=openInvite;}
+
+
+
+function experienceAfterRender(){
+ bindHomeStatsRefresh();bindPasswordToggles();if($('shareSuccessBtn'))$('shareSuccessBtn').onclick=openSuccessFeedback;
+ document.querySelectorAll('[data-series]').forEach(b=>b.onclick=()=>navigate('sets',{group:b.dataset.series}));if($('startRandomMock'))$('startRandomMock').onclick=startRandomMock;
+ if(state.screen==='past-sets'){void loadPastList();if($('retryPastList'))$('retryPastList').onclick=()=>{experienceSession.pastLoaded=false;void loadPastList(true);};document.querySelectorAll('[data-past-start]').forEach(b=>b.onclick=()=>startPastMock(b.dataset.pastStart));}
+ if(state.user&&state.profile)void loadExperienceSession();if(state.screen==='ai-tests'){void loadAIList();if($('retryAIList'))$('retryAIList').onclick=()=>{experienceSession.aiLoaded=false;void loadAIList(true);};}
+ document.querySelectorAll('[data-ai-start]').forEach(b=>b.onclick=()=>{const id=b.dataset.aiStart;modal('AI Mock Test','<p>The same timed exam rules apply. Japanese listening uses your device voice.</p><label><input type="checkbox" id="agreeAI"> I am ready to start.</label>',[{label:'Cancel',cls:'btn-ghost'},{label:'Start exam',keepOpen:true,onClick:()=>{if(!$('agreeAI').checked)return toast('Confirm you are ready.','warn');void startAIMock(id);}}]);});
+ mountFeedback();mountNotifications();mountHomeNotices();if(state.screen==='profile')void mountProfileExperience();
+ mountReviewManagement();mountAdditionalOfficialSets();if(state.isAdmin&&state.screen==='admin'&&adminTab==='reports')void mountExtraReports();if(state.isAdmin&&state.screen==='admin'&&adminTab==='experience')mountCategoryManagement();
+ if(state.screen==='home'){const main=document.querySelector('.home-tools-grid');if(main&&!$('allTestsHub')){const b=document.createElement('button');b.id='allTestsHub';b.className='home-tool';b.innerHTML='<span class="home-tool-icon">'+homeIcon('layers')+'</span><span class="home-tool-copy"><strong>All test modes</strong><span>Random · sections · AI</span></span>';b.onclick=()=>navigate('tests');main.append(b);}}
+ if(state.isAdmin&&state.screen==='admin')mountReviewManagement();
+ if(state.isAdmin&&state.screen==='admin'&&adminTab==='security'){mountSecurityControls();mountSecurityHistoryManager();}
+}
+function renderExperienceAdmin(){return '<section class="card dj-management"><h3>Set and question management</h3><p>Official tests: use the existing question editor and settings below. AI and imported past sets share this editor.</p><div class="toolbar"><button class="btn btn-ghost" data-admin-tab="questions">Official questions</button><button class="btn btn-ghost" data-admin-tab="settings">Official sets / import / export</button></div><label>Collection<select class="input" id="extraKind"><option value="ai">AI Mock Tests</option><option value="past">Past Mock Tests</option><option value="officialDec">December – January (new sets)</option><option value="officialOct">October – November (new sets)</option></select></label><div id="aiAdminSets">Loading…</div><div class="toolbar"><button class="btn btn-primary" id="newExtraSet">New set</button><button class="btn btn-ghost" id="downloadPrompt">AI prompt</button><button class="btn btn-ghost" id="downloadSchema">JSON schema</button><button class="btn btn-ghost" id="downloadExample">Example JSON</button></div><label>Complete set JSON<textarea id="aiBankJSON" class="input" rows="12"></textarea></label><div class="toolbar"><button class="btn btn-primary" id="saveAIBank">Validate and save set</button><button class="btn btn-ghost" id="downloadExtraSet">Download set</button><button class="btn btn-ghost" id="addExtraQuestion">Add question</button></div><div id="extraQuestions"></div><p id="extraStatus" role="status"></p></section><section class="card mt-2">'+policyFormHTML()+'</section><section class="card mt-2"><h3>Notifications</h3><form id="notificationForm"><input type="hidden" name="noticeId"><label>Type<select class="input" name="noticeType"><option value="announcement">Announcement</option><option value="invite">Invite friends</option><option value="warning">Warning</option><option value="message">Message</option></select></label><label>Student group<select class="input" name="audience"><option value="all">All students</option><option value="free">Free students</option><option value="premium">Current premium</option><option value="expired">Expired premium</option><option value="new">Joined in last 30 days</option></select></label><label>Screen<select class="input" name="screen"><option value="all">Any screen</option><option value="home">Home</option><option value="profile">Profile</option><option value="tests">Tests</option><option value="exam">During exam</option><option value="practice">During practice</option></select></label><label>Target UID (all for everyone)<input class="input" name="targetUid" value="all" required></label><label>Placement<select class="input" name="placement"><option value="center">Center notification</option><option value="home">Home horizontal card</option></select></label><label>Delivery<select class="input" name="trigger"><option value="manual">Manual / scheduled</option><option value="login">Automatic on app login</option><option value="invite">Automatic after invite saved</option></select></label><label>Display duration (seconds, 0 = until dismissed)<input class="input" name="displaySeconds" type="number" min="0" max="86400" value="0"></label><label>Repeat after hours (0 = once)<input class="input" name="repeatHours" type="number" min="0" max="8760" value="0"></label><label>Title<input class="input" name="title" maxlength="120" required></label><label>Message<textarea class="input" name="message" maxlength="4000" required></textarea></label><label>Start (local time)<input class="input" name="startsAt" type="datetime-local"></label><label>Expiry (local time)<input class="input" name="expiresAt" type="datetime-local"></label><label><input type="checkbox" name="closeable" checked> Allow dismissal</label><button class="btn btn-primary">Save notification</button><button type="button" class="btn btn-ghost" id="newNotice">New notification</button><p id="noticeEditMode" class="muted small">Creating a new notification</p></form><div id="adminNotices"></div></section><section class="card mt-2"><h3>Student experiences</h3><div id="feedbackQueue">Loading…</div></section><section class="card mt-2"><h3>Referral rewards</h3><p>Both students receive the configured credit on the invited student’s first verified premium payment. Default: Rs.50 each. Credit is an accounting record; it does not transfer money.</p><p>For safe rollout, only accounts created after campaign activation qualify. Existing members can share codes and earn as referrers. Use the updated payment approval screen after activation.</p><button class="btn btn-primary" id="startReferralCampaign">'+(experienceConfig.referralStartAt?'Campaign already active':'Activate campaign')+'</button><button class="btn btn-ghost" id="loadRewards">View rewards</button><div id="rewardRows"></div></section>';}
+function validateImportRows(rows){if(!Array.isArray(rows)||!rows.length||rows.length>500)throw Error('Provide 1–500 question rows.');rows.forEach(validateRawQuestion);const ids=new Set();const clean=rows.map(r=>{const q=normalizeRow(r);validateRawQuestion(q);q.passage=passageHTML(q.passage);q.id ||= uuid();if(q.id.length>160)throw Error('Question ID exceeds 160 characters.');if(ids.has(q.id))throw Error('Duplicate question ID: '+q.id);ids.add(q.id);return q;});if(new TextEncoder().encode(JSON.stringify(clean)).length>700000)throw Error('Bank exceeds the safe 700 KB limit.');return clean;}
+function bindExperienceAdmin(){
+ bindPolicyForm();const guard=fn=>async e=>{e?.preventDefault();const b=e?.submitter||e?.currentTarget;if(b?.tagName==='BUTTON')b.disabled=true;try{await fn(e);}catch(err){toast(err.message,'err');}finally{if(b?.tagName==='BUTTON')b.disabled=false;}};
+ $('extraKind').onchange=()=>loadAdminAI();$('newExtraSet').onclick=()=>{$('aiBankJSON').value=JSON.stringify(extraTemplate($('extraKind').value),null,2);drawExtraQuestions();};
+ $('saveAIBank').onclick=guard(()=>saveManagedExtra());$('downloadExtraSet').onclick=guard(()=>{const set=JSON.parse($('aiBankJSON').value);validateImportRows(set.rows);downloadJSON(set.id+'.json',set);});
+ $('addExtraQuestion').onclick=()=>editExtraQuestion();$('downloadExample').onclick=()=>downloadJSON('dream-japan-ai-example.json',extraTemplate('ai'));
+ $('downloadSchema').onclick=()=>downloadJSON('dream-japan-set.schema.json',extraSchema());$('downloadPrompt').onclick=()=>downloadTextFile('dream-japan-ai-prompt.txt','Create a Japanese JFT BASIC mock test as one JSON object matching the attached schema and example. Use 50 different questions: sv=12, ce=12, lc=13, rc=13. Use 3 or 4 nonempty choices, a correct answer A/B/C/D, no invented media links, and audio="tts:日本語の会話" for listening. Reading passages may use safe p, br, strong, ruby, rt and table markup without attributes or scripts. Set id to a unique ai_ identifier, idx to an unused integer 1001–899999, access to free or premium, isPublished to false for initial review, duration=60, totalMarks=250, passMarks=200. Do not include Markdown fences. Return only JSON. Review Japanese correctness and answer keys before publishing.');
+ bindNotificationEditor();
+ $('startReferralCampaign').onclick=guard(async()=>{if(experienceConfig.referralStartAt)return toast('Campaign is already active.','ok');if(!await confirmAction('Activate referrals for new accounts from now? Existing accounts will not receive retroactive buyer rewards. Use this updated admin payment approval screen after activation.'))return;await setDoc(doc(db,'appConfig','experience'),{referralStartAt:serverTimestamp()},{merge:true});const snap=await getDocFromServer(doc(db,'appConfig','experience'));experienceConfig={...EXPERIENCE_DEFAULTS,...snap.data()};applyExperienceLabels();$('startReferralCampaign').textContent='Campaign active';});
+ mountRewardSettings();$('loadRewards').onclick=()=>loadRewardRows();void loadAdminAI();void loadReviewQueue();void loadAdminNotices();
+}
+async function loadAdminNotices(){try{const snap=await getDocs(query(collection(db,'appNotifications'),orderBy('createdAt','desc'),limit(50)));if(!$('adminNotices'))return;$('adminNotices')._noticeRows=snap.docs;$('adminNotices').innerHTML=snap.docs.map(d=>'<div class="dj-management-row"><strong>'+esc(d.data().title)+'</strong><span>'+esc(d.data().targetUid)+'</span><button class="btn btn-ghost btn-sm" data-edit-notice="'+esc(d.id)+'">Edit</button><button class="btn btn-ghost btn-sm" data-toggle-notice="'+esc(d.id)+'">'+(d.data().active?'Disable':'Enable')+'</button><button class="btn btn-ghost btn-sm" data-delete-notice="'+esc(d.id)+'">Delete</button></div>').join('');document.querySelectorAll('[data-delete-notice]').forEach(b=>b.onclick=()=>modal('Delete notification','<p>Remove this notification?</p>',[{label:'Cancel'},{label:'Delete',onClick:async()=>{try{await deleteDoc(doc(db,'appNotifications',b.dataset.deleteNotice));await loadAdminNotices();}catch(e){toast(e.message,'err');}}}]));document.querySelectorAll('[data-toggle-notice]').forEach(b=>b.onclick=async()=>{try{const row=snap.docs.find(d=>d.id===b.dataset.toggleNotice).data();await updateDoc(doc(db,'appNotifications',b.dataset.toggleNotice),{active:!row.active});await loadAdminNotices();}catch(e){toast(e.message,'err');}});document.querySelectorAll('[data-edit-notice]').forEach(b=>b.onclick=()=>{const row=snap.docs.find(d=>d.id===b.dataset.editNotice).data(),f=$('notificationForm').elements;f.noticeId.value=b.dataset.editNotice;for(const k of ['noticeType','audience','screen','placement','trigger','displaySeconds','repeatHours','targetUid','title','message'])f[k].value=row[k==='noticeType'?'type':k]??({noticeType:'announcement',audience:'all',screen:'all',placement:'center',trigger:'manual',displaySeconds:0,repeatHours:0}[k]??'');f.closeable.checked=row.closeable!==false;for(const k of ['startsAt','expiresAt']){const ms=securityMs(row[k]);f[k].value=ms?new Date(ms-new Date(ms).getTimezoneOffset()*60000).toISOString().slice(0,16):'';}$('noticeEditMode').textContent='Editing '+b.dataset.editNotice+' — use New notification to create another';$('notificationForm').dataset.createdAt=String(securityMs(row.createdAt));$('notificationForm').dataset.active=String(row.active!==false);$('notificationForm').scrollIntoView({block:'start'});});}catch(e){toast(e.message,'err');}}
+async function loadAdminAI(){const spec=extraCollection($('extraKind')?.value||'ai');try{const snap=await getDocFromServer(doc(db,'appConfig',spec.catalog));if(!$('aiAdminSets'))return;const sets=(snap.data()?.sets||[]).filter(s=>!spec.group||s.group===spec.group);$('aiAdminSets').innerHTML=sets.map(s=>'<div class="dj-management-row"><strong>'+esc(s.name)+'</strong><span>'+(s.isPublished?'Published':'Draft')+' · '+esc(s.access||'premium')+'</span><button class="btn btn-ghost btn-sm" data-edit-extra="'+esc(s.id)+'">Edit / download</button><button class="btn btn-danger btn-sm" data-delete-extra="'+esc(s.id)+'">Delete</button></div>').join('')||'<p>No sets yet.</p>';document.querySelectorAll('[data-edit-extra]').forEach(b=>b.onclick=async()=>{try{const bank=await getDocFromServer(doc(db,spec.bank,b.dataset.editExtra));$('aiBankJSON').value=JSON.stringify({...sets.find(s=>s.id===b.dataset.editExtra),rows:bank.data()?.rows||[]},null,2);drawExtraQuestions();}catch(e){toast(e.message,'err');}});document.querySelectorAll('[data-delete-extra]').forEach(b=>b.onclick=async()=>{if(!await confirmAction('Delete this set and its questions? Saved private results and historical ranking remain. Export a backup first.'))return;try{await deleteManagedSet(spec,b.dataset.deleteExtra);if(experienceSession){experienceSession.aiLoaded=false;experienceSession.pastLoaded=false;experienceSession.officialLoaded=false;}await loadAdminAI();}catch(e){toast(e.message,'err');}});}catch(e){if($('aiAdminSets'))$('aiAdminSets').textContent=e.message;}}
+async function loadReviewQueue(more=false){const host=$('feedbackQueue');if(!host)return;try{const page=await getDocs(query(collection(db,'studentFeedback'),orderBy('updatedAt','desc'),...(more&&host._cursor?[startAfter(host._cursor)]:[]),limit(50))),snap={docs:more?[...(host._rows||[]),...page.docs]:page.docs};host._rows=snap.docs;host._cursor=page.docs.at(-1);if(!$('feedbackQueue'))return;$('feedbackQueue').innerHTML=snap.docs.map(d=>'<article class="card mt-2"><strong>'+esc(d.data().name)+'</strong><p>'+esc(d.data().text)+'</p><p>'+Number(d.data().rating)+' stars · '+esc(d.data().status)+'</p><button class="btn btn-primary btn-sm" data-feedback-id="'+esc(d.id)+'" data-feedback-status="approved">Approve / show</button><button class="btn btn-ghost btn-sm" data-feedback-id="'+esc(d.id)+'" data-feedback-status="hidden">Hide</button><button class="btn btn-danger btn-sm" data-delete-feedback="'+esc(d.id)+'">Delete</button></article>').join('')||'<p>No reviews.</p>';if(page.size===50){host.insertAdjacentHTML('beforeend','<button type="button" class="btn btn-ghost" id="feedbackMore">Load older feedback</button>');$('feedbackMore').onclick=()=>loadReviewQueue(true);}document.querySelectorAll('[data-feedback-id]').forEach(b=>b.onclick=async()=>{try{const row=snap.docs.find(d=>d.id===b.dataset.feedbackId).data(),batch=writeBatch(db);batch.update(doc(db,'studentFeedback',b.dataset.feedbackId),{status:b.dataset.feedbackStatus,verifiedBy:state.user.uid,verifiedAt:serverTimestamp()});const pub=doc(db,'publicReviews',b.dataset.feedbackId);if(b.dataset.feedbackStatus==='approved')batch.set(pub,{name:row.name,text:row.text,rating:row.rating,publishedAt:serverTimestamp()});else batch.delete(pub);await batch.commit();await loadReviewQueue();}catch(e){toast(e.message,'err');}});document.querySelectorAll('[data-delete-feedback]').forEach(b=>b.onclick=async()=>{if(!await confirmAction('Delete this feedback?'))return;try{const batch=writeBatch(db);batch.delete(doc(db,'studentFeedback',b.dataset.deleteFeedback));batch.delete(doc(db,'publicReviews',b.dataset.deleteFeedback));await batch.commit();await loadReviewQueue();}catch(e){toast(e.message,'err');}});}catch(e){if($('feedbackQueue'))$('feedbackQueue').textContent=e.message;}}
+
+/* Spark plan: no Cloud Functions, service-account key or paid backend. */
+const sparkDay=now=>Math.floor((now+20700000)/86400000);
+const SPARK_EVENTS=['copy','shortcut','rapid','menu','imageSave','audioSave','paste','capture','login'];
+function sparkCustomRules(policy){return (Array.isArray(policy.customRules)?policy.customRules:[]).slice(0,5);}
+function sparkUpdate(old,event,policy,uid,now,timestamp,reset=0){
+ const dayKey=sparkDay(now),same=old.dayKey===dayKey,counts={};for(const key of SPARK_EVENTS)counts[key]=(same?Number(old.counts?.[key])||0:0)+(key==='capture'?event.captureSignals||0:event.counts[key]||0);
+ const thresholds=policy.captureThresholds||[3,5,7],minutes=policy.captureMinutes||[60,720,1440],tier=counts.capture>=thresholds[2]?3:counts.capture>=thresholds[1]?2:counts.capture>=thresholds[0]?1:0,prior=same?old.captureStage||0:0;
+ const block=policy.captureAutoBlock===true&&event.captureSignals>0&&tier>prior,warn=policy.captureAutoWarn!==false&&event.captureSignals>0;
+ const next={dayKey,counts,captureStage:block?tier:prior,lastEvent:event.id,updatedAt:timestamp,captureReason:block?(policy.captureReason||EXPERIENCE_DEFAULTS.captureReason):old.captureReason||'',warningAt:warn?timestamp:old.warningAt||null,warningMessage:warn?(policy.warningMessage||EXPERIENCE_DEFAULTS.warningMessage):old.warningMessage||'',custom:{}};
+ for(let t=1;t<=3;t++){next['cap'+t+'At']=block&&tier===t?timestamp:old['cap'+t+'At']||null;next['cap'+t+'Minutes']=block&&tier===t?minutes[t-1]:old['cap'+t+'Minutes']||[60,720,1440][t-1];}
+ const rules=sparkCustomRules(policy);
+ for(let i=0;i<5;i++){const r=rules[i],prev=old.custom?.['r'+i]||{};if(!r){next.custom['r'+i]=prev;continue;}const windowMinutes=r.windowMinutes||1440,bucket=Math.floor((now+20700000)/(windowMinutes*60000)),sameRule=prev.counterId===r.id&&prev.windowKey===bucket,delta=r.event==='capture'?event.captureSignals||0:event.counts[r.event]||0,count=(sameRule?prev.count||0:0)+delta,key=[r.id,bucket];
+ const trigger=r.enabled!==false&&(r.targetUid==='all'||r.targetUid===uid)&&count>=r.threshold&&JSON.stringify(prev.firedKey)!==JSON.stringify(key)&&delta>0;
+ let decision=prev;if(trigger){const stronger=securityMs(prev.at)>reset&&(prev.action==='permanent'||prev.action==='temporary'&&r.action!=='permanent'&&securityMs(prev.at)+prev.minutes*60000>now+(r.action==='temporary'?r.minutes*60000:0));if(!stronger)decision={id:r.id,dayKey,action:r.action,minutes:r.action==='temporary'?r.minutes:0,message:r.message,at:timestamp};}
+ next.custom['r'+i]={...decision,counterId:r.id,windowKey:bucket,count,firedKey:trigger?key:prev.firedKey||[]};
+ }return next;
+}
+function sparkDecisions(profile,activity){const reset=securityMs(profile?.securityResetAt)||0,rows=[];if(!activity)return rows;for(let tier=1;tier<=3;tier++){const at=securityMs(activity['cap'+tier+'At']);if(at>reset)rows.push({action:'temporary',until:at+(activity['cap'+tier+'Minutes']||[60,720,1440][tier-1])*60000,at,message:activity.captureReason||experienceConfig.captureReason});}for(const r of Object.values(activity.custom||{})){const at=securityMs(r.at);if(at>reset)rows.push({...r,at,until:r.action==='temporary'?at+r.minutes*60000:0});}return rows;}
+function sparkUntil(profile,activity=securitySession?.spark){return Math.max(0,...sparkDecisions(profile,activity).filter(r=>r.action==='temporary').map(r=>r.until));}
+function sparkPermanent(profile,activity=securitySession?.spark){return sparkDecisions(profile,activity).some(r=>r.action==='permanent');}
+function sparkReason(profile){const decisions=sparkDecisions(profile,securitySession?.spark);const permanent=decisions.find(r=>r.action==='permanent');if(permanent)return permanent.message;const strongest=decisions.filter(r=>r.action==='temporary').sort((a,b)=>b.until-a.until)[0];return strongest&&strongest.until>(securityMs(profile?.securityBlockUntil)||0)?strongest.message:profile?.securityBlockReason;}
+function sparkWatch(user,session){
+ session.spark=session.activity?.spark;sparkSyncAlerts(user,session);
+}
+function sparkSyncAlerts(user,session){
+  const a=session.spark;if(!a)return;const notices=[];
+  if(a.warningAt)notices.push({localSecurity:true,type:'warning',id:'spark-capture-'+securityMs(a.warningAt),targetUid:user.uid,title:'Security warning',message:CAPTURE_RULES_MESSAGE,createdAt:a.warningAt,active:true,closeable:true});
+  for(const [key,r]of Object.entries(a.custom||{}))if(r.action==='warning')notices.push({localSecurity:true,type:'warning',id:'spark-'+key+'-'+securityMs(r.at),targetUid:user.uid,title:'Security warning',message:r.message,createdAt:r.at,active:true,closeable:true});
+  if(experienceSession?.uid===user.uid){experienceSession.notifications=experienceSession.notifications.filter(n=>!n.id.startsWith('spark-')).concat(notices);mountNotifications();}
+}
+async function sparkEnsureReferral(){const uid=requireSession(),ref=doc(db,'referralAccounts',uid);return runTransaction(db,async tx=>{const [user,account]=await Promise.all([tx.get(doc(db,'users',uid)),tx.get(ref)]),u=user.data(),a=account.data();if(!u||securityIsBlocked(u))throw Error('Account unavailable');let code=a?.code||securityCode(uid),registry=doc(db,'referralCodes',code),existingCode=await tx.get(registry);for(let salt=1;!a&&existingCode.exists()&&existingCode.data().uid!==uid&&salt<=5;salt++){code=securityCode(uid+':'+salt);registry=doc(db,'referralCodes',code);existingCode=await tx.get(registry);}if(existingCode.exists()&&existingCode.data().uid!==uid)throw Error('Referral code unavailable. Contact support.');const locked=!!(a?.firstPremiumAt||u.premium||u.premiumEverActivated);if(!a){tx.set(ref,{code,balance:0,appliedCode:'',referredBy:'',appliedAt:null,locked,firstPremiumAt:locked?serverTimestamp():null,createdAt:serverTimestamp()});if(!existingCode.exists())tx.set(registry,{uid,createdAt:serverTimestamp()});}return {code,balance:a?.balance||0,appliedCode:a?.appliedCode||'',locked};});}
+async function sparkApplyReferral(data){
+ const uid=requireSession(),code=String(data.code||'').trim().toUpperCase();if(!/^DJ-[0-9]{12}$/.test(code))throw Error('Enter a valid Dream Japan referral code.');
+ return runTransaction(db,async tx=>{const ref=doc(db,'referralAccounts',uid);const [user,account,registry]=await Promise.all([tx.get(doc(db,'users',uid)),tx.get(ref),tx.get(doc(db,'referralCodes',code))]);if(!account.exists())throw Error('Open Profile to generate your referral code first.');if(user.data()?.premium||user.data()?.premiumEverActivated||account.data().firstPremiumAt)throw Error('Referral is locked after your first premium activation.');if(!registry.exists())throw Error('Code not found.');if(registry.data().uid===uid)throw Error('You cannot refer yourself.');tx.update(ref,{appliedCode:code,referredBy:registry.data().uid,appliedAt:serverTimestamp()});return {ok:true};});
+}
+async function sparkPrepareMembershipReferral(tx,uid,user,action,context={}){
+ if(!['approve','grant','migration','revoke'].includes(action))return null;
+ const ref=doc(db,'referralAccounts',uid),ledger=doc(db,'referralRewards',uid),account=await tx.get(ref),a=account.data()||{};
+ let code=a.code||securityCode(uid),registry=doc(db,'referralCodes',code),reg=await tx.get(registry);for(let salt=1;!account.exists()&&reg.exists()&&reg.data().uid!==uid&&salt<=5;salt++){code=securityCode(uid+':'+salt);registry=doc(db,'referralCodes',code);reg=await tx.get(registry);}
+ const [receipt,policy]=await Promise.all([tx.get(ledger),tx.get(doc(db,'appConfig','experience'))]),p=policy.data()||{};
+ if(reg.exists()&&reg.data().uid!==uid)throw Error('Referral code collision; contact support.');
+ let inviterRef=null,inviter=null,inviterUser=null;
+ if(a.referredBy&&a.referredBy!==uid){inviterRef=doc(db,'referralAccounts',a.referredBy);[inviter,inviterUser]=await Promise.all([tx.get(inviterRef),tx.get(doc(db,'users',a.referredBy))]);}
+ const campaign=securityMs(p.referralStartAt),eligible=campaign>0&&securityMs(user.createdAt)>=campaign;
+ const amount=rewardAmount(p);const reward=p.referralEnabled!==false&&amount>0&&action==='approve'&&eligible&&context.rid&&context.request?.status==='pending'&&securityMs(context.request.createdAt)>=securityMs(a.appliedAt)&&!user.premium&&!user.premiumEverActivated&&!a.firstPremiumAt&&!receipt.exists()&&!!a.appliedAt&&!!a.appliedCode&&inviter?.exists()&&inviterUser?.exists();
+ return ()=>{const timestamp=serverTimestamp();tx.set(ref,{...a,code:a.code||code,balance:(a.balance||0)+(reward?amount:0),appliedCode:a.appliedCode||'',referredBy:a.referredBy||'',appliedAt:a.appliedAt||null,firstPremiumAt:a.firstPremiumAt||timestamp,locked:true,createdAt:a.createdAt||timestamp});if(!reg.exists())tx.set(registry,{uid,createdAt:timestamp});if(reward){tx.update(inviterRef,{balance:increment(amount)});tx.set(ledger,{uid,referredBy:a.referredBy,code:a.appliedCode,amountEach:amount,status:'credited',requestId:context.rid,verifiedBy:state.user.uid,createdAt:timestamp});for(const target of [uid,a.referredBy])tx.set(doc(db,'appNotifications','reward_'+uid+'_'+target),{targetUid:target,title:'Referral reward received',message:'NPR '+amount+' reward credit has been added to your profile.',active:true,closeable:true,createdAt:timestamp});}};
+}
+
+async function sparkCall(name,data={}){if(name==='ensureReferral')return sparkEnsureReferral();if(name==='applyReferral')return sparkApplyReferral(data);throw Error('Unknown Spark action');}
+function sparkCombineGroups(groups){const users=new Map();for(const rows of groups)for(const r of rows){const count=Number(r.setCount)||0;if(!count)continue;const current=users.get(r.uid)||{uid:r.uid,name:r.name,setCount:0,points:0,totalTimeUsed:0};current.setCount+=count;current.points+=Number.isInteger(r.totalPercentage)?r.totalPercentage:Math.round(Number(r.averagePercentage)*count);current.totalTimeUsed+=Number(r.totalTimeUsed)||0;users.set(r.uid,current);}return [...users.values()].map(r=>({...r,averagePercentage:Math.round(r.points/r.setCount*100)/100})).sort((a,b)=>b.averagePercentage-a.averagePercentage||b.setCount-a.setCount||a.totalTimeUsed-b.totalTimeUsed||(a.uid<b.uid?-1:a.uid>b.uid?1:0)).slice(0,20);}
+
+
+async function sparkLoadLeaderboard(){return memoRead('spark-combined-ranking',async()=>{const groups=await Promise.all(['leaderboard','leaderboardDecJan','leaderboardAdditional'].map(async name=>{const rows=[];let cursor;for(;;){const snap=await getDocs(query(collection(db,name),orderBy('averagePercentage','desc'),...(cursor?[startAfter(cursor)]:[]),limit(100)));rows.push(...snap.docs.map(d=>({uid:d.id,...d.data()})));if(snap.size<100)break;cursor=snap.docs.at(-1);}return rows;}));return sparkCombineGroups(groups);},300000);}
+async function sparkAdminBlocks(root,button,refresh=false){if(!root||!button)return;button.disabled=true;let scan=root._blockScan;if(refresh||!scan||scan.done)scan=root._blockScan={cursor:null,done:false,rows:new Map(),scanned:0};try{const page=await getDocsFromServer(query(collection(db,'securityActivity'),orderBy('updatedAt','desc'),...(scan.cursor?[startAfter(scan.cursor)]:[]),limit(50)));if(!root.isConnected)return;const nextScanned=scan.scanned+page.size,nextCursor=page.docs.at(-1),nextDone=page.size<50;const now=Date.now();const candidates=page.docs.filter(d=>{const b=automaticBlockState({},d.data(),now);return b.permanent||b.until>now;});const rows=await Promise.all(candidates.map(async d=>{const user=await getDocFromServer(doc(db,'users',d.id));return {uid:d.id,profile:user.data()||{},...automaticBlockState(user.data()||{},d.data(),now)};}));if(!root.isConnected)return;scan.scanned=nextScanned;scan.cursor=nextCursor;scan.done=nextDone;for(const row of rows)if(row.permanent||row.until>Date.now())scan.rows.set(row.uid,row);root.innerHTML=[...scan.rows.values()].filter(r=>r.permanent||r.until>Date.now()).map(r=>'<div class="dj-security-row"><div><b>'+esc(r.profile.name||r.uid)+'</b><p class="small">'+esc(r.uid)+' · '+(r.permanent?'Automatic permanent restriction':'Unblocks '+securityWhen(r.until))+'</p></div>'+securityViewButton(r.uid)+'</div>').join('')+'<p class="muted small">Checked '+scan.scanned+' security records. '+(scan.done?'End of records.':'Load older records to check more accounts.')+'</p>'+(!scan.rows.size?'<p>No active automatic restrictions in the records checked.</p>':'')+'<button type="button" class="btn btn-ghost" data-refresh-auto-blocks>Refresh from start</button>';root.querySelector('[data-refresh-auto-blocks]').onclick=()=>sparkAdminBlocks(root,button,true);securityBindProfiles(root);button.textContent=scan.done?'Refresh automatic blocks':'Load older security records';}catch(e){root.textContent='Could not load restrictions: '+e.message;}finally{button.disabled=false;}}
+
+
+const originalSecurityOpenStudent=securityOpenStudent;
+securityOpenStudent=async function(uid){await originalSecurityOpenStudent(uid);const root=$('securityStudent');if(!root)return;try{const [u,a]=await Promise.all([getDoc(doc(db,'users',uid)),getDoc(doc(db,'securityActivity',uid))]);if(!root.isConnected)return;const rows=sparkDecisions(u.data(),a.data()?.spark);const div=document.createElement('div');div.className='card mt-2';div.innerHTML='<h4>Automatic restrictions</h4><p class="small">Firebase UID: '+esc(uid)+'</p><p class="small">Last report: '+esc(securityWhen(a.data()?.updatedAt))+' · Daily capture signals: '+Number(a.data()?.spark?.counts?.capture||0)+' · Tier: '+Number(a.data()?.spark?.captureStage||0)+'</p>'+rows.filter(r=>r.action==='permanent'||r.until>Date.now()).map(r=>'<p>'+esc(r.message)+' · '+(r.action==='permanent'?'Permanent':securityWhen(r.until))+'</p>').join('')+'<p class="small muted">Use Unblock student above to reset automatic restrictions.</p>';root.prepend(div);}catch(e){toast(e.message,'err');}};
+
+function uniqueQuestions(rows){const seen=new Set();return rows.filter(q=>{const key=JSON.stringify([q.q,q.p||'',q.img||'',q.au||'',...q.o]);if(seen.has(key))return false;seen.add(key);return true;});}
+
+async function readExtraBank(kind,id){
+ const spec=extraCollection(kind),snapshot=await getDocFromServer(doc(db,'appConfig',spec.catalog)),meta=(snapshot.data()?.sets||[]).find(x=>x.id===id);
+ if(!meta)throw Error('Test unavailable.');await assertExperienceAccess(meta.access||'premium');if(!state.isAdmin&&!meta.isPublished)throw Error('This set is unavailable.');
+ const data=await memoRead('extra-bank:'+spec.bank+':'+id+':'+meta.version,async()=>{const bank=await getDocFromServer(doc(db,spec.bank,id));return bank.data();},PUBLIC_CACHE_TTL);if(!data||data.version!==meta.version)throw Error('This test changed. Reopen the test list.');const rows=validateImportRows(data.rows).map(r=>({...r,set:1})),sections=buildSets(rows)[0].sections;if(sections.some(s=>!s.questions.length))throw Error('This set needs all four sections.');for(const s of sections)for(const q of s.questions)Object.assign(q,{extraBankId:id,extraBankIdx:meta.idx,extraBankName:meta.name});return {...meta,sections,aiId:kind==='ai'?id:null,extraId:id,source:spec.group||kind==='official'?'official':kind};
+}
+
+function validateRawQuestion(raw){
+ if(!raw||typeof raw!=='object')throw Error('Each question must be an object or a legacy row array.');
+ const r=Array.isArray(raw)?{section:raw[1],question:raw[2],answer:raw[6],A:raw[7],B:raw[8],C:raw[9],D:raw[10]}:raw;
+ if(!SECTIONS.some(s=>s.key===r.section)||typeof r.question!=='string'||!r.question.trim()||!['A','B','C','D'].includes(r.answer)||typeof r.A!=='string'||!r.A.trim()||typeof r.B!=='string'||!r.B.trim()||typeof r.C!=='string'||!r.C.trim()||typeof r[r.answer]!=='string'||!r[r.answer].trim())throw Error('Each row needs section sv/ce/lc/rc, question, answer A/B/C/D, A/B/C choices and its correct option.');
+ for(const k of ['question','passage','image','audio','explanation','A','B','C','D'])if(r[k]!=null&&(typeof r[k]!=='string'||r[k].length>(k==='passage'?20000:8000)))throw Error('Invalid or oversized '+k+'.');
+ if(r.marks!=null&&r.marks!==''&&(!Number.isFinite(Number(r.marks))||Number(r.marks)<=0||Number(r.marks)>250))throw Error('Marks must be between 0 and 250.');
+ for(const k of ['image','audio'])if(r[k]&&/^(?:javascript|vbscript|file):/i.test(r[k].trim()))throw Error('Unsafe '+k+' URL.');
+}
+
+function policyFormHTML(){return '<form id="experienceForm"><h3>Rules and security policy</h3><p class="capture-policy-state">Saved three-finger blocking: <strong>'+(experienceConfig.captureAutoBlock?'ON':'OFF')+'</strong></p><p class="muted small" id="captureModeHelp"></p><button type="button" class="btn btn-primary" id="enableCapturePolicy">Enable three-finger threshold blocks</button>'+[['rules','App rules'],['temporaryReason','Temporary block explanation'],['permanentReason','Permanent block explanation'],['captureReason','Gesture block explanation'],['warningMessage','Gesture warning'],['referralMessage','Invite share message ({code}, {amount})']].map(([k,label])=>'<label>'+label+'<textarea class="input" name="'+k+'" rows="3" maxlength="8000">'+esc(experienceConfig[k])+'</textarea></label>').join('')+'<label>Rules version<input class="input" name="rulesVersion" type="number" min="1" value="'+experienceConfig.rulesVersion+'"></label><label class="dj-check"><input type="checkbox" name="requireAccept" checked> Require students to accept this version</label><label class="dj-check"><input type="checkbox" name="captureAutoBlock" '+(experienceConfig.captureAutoBlock?'checked':'')+'> Enable gesture-based automatic restrictions</label><label class="dj-check"><input type="checkbox" name="captureAutoWarn" '+(experienceConfig.captureAutoWarn?'checked':'')+'> Enable gesture warnings</label><label>Daily signal thresholds<input class="input" name="captureThresholds" value="'+esc(JSON.stringify(experienceConfig.captureThresholds||[3,5,7]))+'"></label><label>Restriction durations<input class="input" name="captureMinutes" value="'+esc(JSON.stringify(experienceConfig.captureMinutes||[60,720,1440]))+'"></label><label>Custom automation rules (maximum 5)<textarea class="input" rows="7" name="customRules">'+esc(JSON.stringify(experienceConfig.customRules||[],null,2))+'</textarea></label><p class="muted small">Example: [{"id":"copy-warning","event":"copy","threshold":3,"windowMinutes":60,"action":"warning","message":"Please follow the app rules.","targetUid":"all","enabled":true}]. Events: copy, shortcut, rapid, menu, imageSave, audioSave, paste, capture, login. Actions: warning, temporary, permanent. Temporary actions also need minutes. Fixed windows are anchored in Asia/Kathmandu. Automatic actions run when this app reports an event. Browser gestures do not confirm screenshots. Disabling a policy stops future actions; use Unblock to clear an existing restriction.</p><button type="submit" class="btn btn-primary">Save policy</button></form>';}
+
+function bindPolicyForm(){const form=$('experienceForm');if(!form)return;enhancePolicyInputs(form);bindCapturePolicyShortcut(form);paintCapturePolicy(form);form.onsubmit=async e=>{e.preventDefault();const b=e.submitter;b.disabled=true;try{syncPolicyEditors(form);const f=form.elements,next={...experienceConfig};for(const k of ['rules','temporaryReason','permanentReason','captureReason','warningMessage','referralMessage']){next[k]=f[k].value.trim();if(!next[k])throw Error('Fill all policy messages.');}next.rulesVersion=Number(f.rulesVersion.value);if(!Number.isSafeInteger(next.rulesVersion)||next.rulesVersion<experienceConfig.rulesVersion)throw Error('Rules version must be a whole number and cannot decrease.');next.requiredRulesVersion=f.requireAccept.checked?next.rulesVersion:(experienceConfig.requiredRulesVersion||experienceConfig.rulesVersion);next.captureAutoBlock=f.captureAutoBlock.checked;next.captureAutoWarn=f.captureAutoWarn.checked;next.captureThresholds=JSON.parse(f.captureThresholds.value);next.captureMinutes=JSON.parse(f.captureMinutes.value);for(const [k,max]of [['captureThresholds',10000],['captureMinutes',525600]])if(!Array.isArray(next[k])||next[k].length!==3||next[k].some((n,i)=>!Number.isInteger(n)||n<1||n>max||i>0&&n<=next[k][i-1]))throw Error(k==='captureThresholds'?'Use increasing whole-number signal counts from 1 to 10000.':'Use increasing durations, from 1 minute up to 365 days.');next.customRules=validateAutomationRules(JSON.parse(f.customRules.value));await setDoc(doc(db,'appConfig','experience'),Object.fromEntries(['rules','temporaryReason','permanentReason','captureReason','warningMessage','referralMessage','rulesVersion','requiredRulesVersion','captureAutoBlock','captureAutoWarn','captureThresholds','captureMinutes','customRules'].map(k=>[k,next[k]])),{merge:true});experienceConfig=next;paintCapturePolicy(form);toast('Policy saved','ok');}catch(e){toast(e.message,'err');}finally{b.disabled=false;}};}
+
+
+
+function extraTemplate(kind){const spec=extraCollection(kind);return {id:spec.prefix+'new',idx:kind==='ai'?1001:kind==='past'?800001:500001,name:kind==='ai'?'AI Mock Set':kind==='past'?'Past Mock Set':'Official Mock Set',duration:60,totalMarks:250,passMarks:200,access:'premium',isPublished:false,rows:SECTIONS.map(s=>({id:uuid(),set:1,section:s.key,question:'正しい答えを選んでください。',passage:s.key==='rc'?'<p>今日は日曜日です。</p>':'',image:'',audio:s.key==='lc'?'tts:今日は何曜日ですか。':'',answer:'A',A:'日曜日',B:'月曜日',C:'火曜日',D:'',explanation:'今日は日曜日です。'}))};}
+
+function extraSchema(){return {$schema:'https://json-schema.org/draft/2020-12/schema',title:'Dream Japan imported set',type:'object',required:['id','idx','name','duration','totalMarks','passMarks','access','isPublished','rows'],properties:{id:{type:'string',pattern:'^(ai|past|official)_[a-zA-Z0-9_-]{1,60}$'},idx:{type:'integer',minimum:1001,maximum:899999},name:{type:'string',minLength:1,maxLength:100},duration:{type:'integer',minimum:1,maximum:180},totalMarks:{type:'integer',minimum:1,maximum:1000},passMarks:{type:'integer',minimum:0,maximum:1000},access:{enum:['free','premium']},isPublished:{type:'boolean'},rows:{type:'array',minItems:4,maxItems:500,items:{type:'object',required:['section','question','answer','A','B','C'],properties:{id:{type:'string'},set:{type:'integer'},section:{enum:['sv','ce','lc','rc']},question:{type:'string',minLength:1,maxLength:8000},answer:{enum:['A','B','C','D']},A:{type:'string',minLength:1,maxLength:8000},B:{type:'string',minLength:1,maxLength:8000},C:{type:'string',minLength:1,maxLength:8000},D:{type:'string',maxLength:8000},passage:{type:'string',maxLength:20000},image:{type:'string',maxLength:8000},audio:{type:'string',maxLength:8000},explanation:{type:'string',maxLength:8000},marks:{type:['number','null'],exclusiveMinimum:0,maximum:250}}}}},description:'Importer additionally checks all four sections, correct option content, passMarks <= totalMarks, unique IDs, safe media URLs and bank size <=700 KB. AI/past prefix must match selected collection; idx is unique across both.'};}
+
+function downloadTextFile(name,text){const url=URL.createObjectURL(new Blob([text],{type:'text/plain;charset=utf-8'})),a=document.createElement('a');a.href=url;a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(url),2000);}
+
+async function saveManagedExtra(){
+ const kind=$('extraKind').value,spec=extraCollection(kind),data=JSON.parse($('aiBankJSON').value);
+ if(typeof data.id!=='string'||!new RegExp('^'+spec.prefix+'[a-zA-Z0-9_-]{1,60}$').test(data.id)||!Number.isInteger(data.idx)||data.idx<1001||data.idx>899999||typeof data.name!=='string'||!data.name.trim()||data.name.length>100||!Number.isInteger(data.duration)||data.duration<1||data.duration>180||!Number.isInteger(data.totalMarks)||data.totalMarks<1||data.totalMarks>1000||!Number.isInteger(data.passMarks)||data.passMarks<0||data.passMarks>data.totalMarks||!['free','premium'].includes(data.access)||typeof data.isPublished!=='boolean')throw Error('Invalid set metadata. Use the downloadable example and schema.');
+ const rows=validateImportRows(data.rows);if(SECTIONS.some(s=>!rows.some(r=>r.section===s.key)))throw Error('Include all four sections.');
+ if(!await confirmAction('Save '+data.name+' with '+rows.length+' questions? An existing set with this ID will be replaced. Export a backup first.'))return;
+ await runTransaction(db,async tx=>{const refs=['aiTests','pastTests','officialExtras'].map(id=>doc(db,'appConfig',id)),identityRef=doc(db,'setIdentities',data.id),numberRef=doc(db,'setNumbers',String(data.idx)),[identity,number,...snapshots]=await Promise.all([tx.get(identityRef),tx.get(numberRef),...refs.map(ref=>tx.get(ref))]),index=['aiTests','pastTests','officialExtras'].indexOf(spec.catalog),sets=snapshots[index].data()?.sets||[],all=snapshots.flatMap(s=>s.data()?.sets||[]),prev=sets.find(s=>s.id===data.id),prior=identity.data(),category=spec.group||kind;
+  if(prior&&(prior.idx!==data.idx||prior.category!==category)||number.exists()&&number.data().id!==data.id)throw Error('This set ID or number is reserved by its earlier identity.');
+  if(prev&&(prev.idx!==data.idx||spec.group&&prev.group!==spec.group)||all.some(s=>s.id!==data.id&&s.idx===data.idx))throw Error('Numeric idx and official category are permanent and must be unique.');
+  const meta={id:data.id,idx:data.idx,name:data.name.trim(),duration:data.duration,totalMarks:data.totalMarks,passMarks:data.passMarks,access:data.access,isPublished:data.isPublished,version:Math.max(prev?.version||0,prior?.version||0)+1,questionCount:rows.length,...(spec.group?{group:spec.group}:{})},next=[...sets.filter(s=>s.id!==data.id),meta];
+  tx.set(doc(db,spec.bank,data.id),{rows,version:meta.version,published:meta.isPublished,access:meta.access});tx.set(refs[index],{sets:next,byId:Object.fromEntries(next.map(s=>[s.id,s]))});tx.set(identityRef,{id:data.id,idx:data.idx,category,version:meta.version,deleted:false,updatedAt:serverTimestamp()});tx.set(numberRef,{id:data.id,idx:data.idx});});
+ if(experienceSession){experienceSession.aiLoaded=false;experienceSession.officialLoaded=false;experienceSession.pastLoaded=false;}await loadAdminAI();toast('Set saved','ok');
+}
+
+function drawExtraQuestions(){try{const set=JSON.parse($('aiBankJSON').value);$('extraQuestions').innerHTML=(set.rows||[]).map((r,i)=>'<div class="dj-management-row"><strong>'+esc((i+1)+'. '+r.section+' · '+r.question)+'</strong><button class="btn btn-ghost btn-sm" data-extra-edit="'+i+'">Edit</button><button class="btn btn-ghost btn-sm" data-extra-download="'+i+'">Download</button><button class="btn btn-danger btn-sm" data-extra-delete="'+i+'">Remove</button></div>').join('');document.querySelectorAll('[data-extra-edit]').forEach(b=>b.onclick=()=>editExtraQuestion(Number(b.dataset.extraEdit)));document.querySelectorAll('[data-extra-download]').forEach(b=>b.onclick=()=>downloadJSON(set.id+'-question-'+(Number(b.dataset.extraDownload)+1)+'.json',set.rows[Number(b.dataset.extraDownload)]));document.querySelectorAll('[data-extra-delete]').forEach(b=>b.onclick=async()=>{if(!await confirmAction('Remove this question from the editor? Save the set to apply.'))return;set.rows.splice(Number(b.dataset.extraDelete),1);$('aiBankJSON').value=JSON.stringify(set,null,2);drawExtraQuestions();});}catch(e){toast(e.message,'err');}}
+
+function editExtraQuestion(index){let set;try{set=JSON.parse($('aiBankJSON').value);}catch{return toast('Create or select a set first.','warn');}const row=set.rows?.[index]||extraTemplate('ai').rows[0];modal(index==null?'Add question':'Edit question','<label>Question JSON<textarea id="extraQuestionJSON" class="input" rows="12">'+esc(JSON.stringify(row,null,2))+'</textarea></label>',[{label:'Cancel',cls:'btn-ghost'},{label:'Apply to editor',keepOpen:true,onClick:()=>{try{const edited=JSON.parse($('extraQuestionJSON').value);validateRawQuestion(edited);set.rows ||= [];if(index==null)set.rows.push({...edited,id:uuid()});else set.rows[index]=edited;$('aiBankJSON').value=JSON.stringify(set,null,2);closeModal();drawExtraQuestions();}catch(e){toast(e.message,'err');}}}]);}
+
+async function loadRewardRows(){try{const snap=await getDocs(query(collection(db,'referralRewards'),orderBy('createdAt','desc'),limit(50)));if(!$('rewardRows'))return;$('rewardRows').innerHTML=snap.docs.map(d=>'<div class="dj-management-row"><strong>'+esc(d.id)+'</strong><span>Inviter: '+esc(d.data().referredBy)+' · NPR '+Number(d.data().amountEach??50)+' each · '+esc(d.data().status)+' · Payment: '+esc(d.data().requestId||'Legacy')+' · Verified by: '+esc(d.data().verifiedBy||'')+' · '+esc(securityWhen(d.data().createdAt))+'</span><button class="btn btn-ghost btn-sm" data-reward-paid="'+esc(d.id)+'">Record payout</button></div>').join('')||'<p>No rewards.</p>';document.querySelectorAll('[data-reward-paid]').forEach(b=>b.onclick=()=>{modal('Record an external payout','<p>This records the payout you completed outside the website for both students using the amount on the reward receipt.</p><label>Receipt / audit note<input class="input" id="rewardReceipt" maxlength="200"></label>',[{label:'Cancel',cls:'btn-ghost'},{label:'Record payout',keepOpen:true,onClick:async()=>{const note=$('rewardReceipt').value.trim();if(!note)return toast('Enter a receipt reference.','warn');try{await runTransaction(db,async tx=>{const ref=doc(db,'referralRewards',b.dataset.rewardPaid),old=await tx.get(ref);if(old.data()?.status!=='credited')throw Error('This reward was already handled.');const amount=Number(old.data().amountEach??50);if(!Number.isSafeInteger(amount)||amount<1)throw Error('Invalid receipt amount.');const a=doc(db,'referralAccounts',old.data().uid),r=doc(db,'referralAccounts',old.data().referredBy),[buyer,inviter]=await Promise.all([tx.get(a),tx.get(r)]);if((buyer.data()?.balance||0)<amount||(inviter.data()?.balance||0)<amount)throw Error('Insufficient reward credit.');tx.update(a,{balance:increment(-amount)});tx.update(r,{balance:increment(-amount)});tx.update(ref,{status:'paid',payoutNote:note,paidAt:serverTimestamp(),paidBy:state.user.uid});});closeModal();await loadRewardRows();}catch(e){toast(e.message,'err');}}}]);});}catch(e){if($('rewardRows'))$('rewardRows').textContent=e.message;}}
+
+function mountReviewManagement(){if($('refreshCombined'))$('refreshCombined').onclick=()=>{clearFastReads('spark-combined-ranking');loadedViews.delete(`${state.user.uid}:combined-leaderboard`);render();};}
+
+function mountSecurityControls(){if($('experienceForm'))return;const host=document.createElement('section');host.className='card mt-2';host.innerHTML=policyFormHTML();$('adminContent')?.append(host);bindPolicyForm();}
+
+function openExtraQuestionReport(){const ex=state.practice||state.exam,q=ex?.sections[ex.si]?.questions[ex.qi];if(!q)return;modal('Report question','<label>Reason<textarea id="extraReportReason" class="input" maxlength="1000"></textarea></label>',[{label:'Cancel',cls:'btn-ghost'},{label:'Submit',keepOpen:true,onClick:async()=>{const reason=$('extraReportReason').value.trim();if(!reason)return toast('Enter a reason.','warn');try{await addDoc(collection(db,'extraQuestionReports'),{uid:state.user.uid,setIdx:q.extraBankIdx||ex.set.idx,setName:q.extraBankName||ex.set.name,question:String(q.q).slice(0,500),section:q.section,reason,status:'open',createdAt:serverTimestamp()});closeModal();toast('Report submitted','ok');}catch(e){toast(e.message,'err');}}}]);}
+
+function applyExperienceLabels(){const names=['Script & Vocabulary','Conversation & Expression','Listening Comprehension','Reading Comprehension'];SECTIONS.forEach((s,i)=>{s.name=s.short=String(experienceConfig.sectionNames?.[s.key]||names[i]).replace(/[<>]/g,'').slice(0,80);});GROUPS[OCT].label=String(experienceConfig.categoryNames?.[OCT]||'October – November').replace(/[<>]/g,'').slice(0,80);GROUPS[DEC].label=String(experienceConfig.categoryNames?.[DEC]||'December – January').replace(/[<>]/g,'').slice(0,80);}
+
+function mountCategoryEditor(){if($('categoryNameForm')||!$('extraKind'))return;const host=document.createElement('section');host.className='card mt-2';host.innerHTML='<h3>Category and section names</h3><p class="muted">Stable category IDs and section keys preserve existing questions and results. New AI / past sets are added with New set.</p><form id="categoryNameForm">'+Object.entries(GROUPS).map(([k,g])=>'<label>'+esc(k)+'<input class="input" name="'+k+'" value="'+esc(g.label)+'" maxlength="80" required></label>').join('')+SECTIONS.map(s=>'<label>'+s.key+'<input class="input" name="'+s.key+'" value="'+esc(s.name)+'" maxlength="80" required></label>').join('')+'<button class="btn btn-primary">Save names</button></form>';document.querySelector('.dj-management')?.append(host);$('categoryNameForm').onsubmit=async e=>{e.preventDefault();try{const f=e.target.elements,categoryNames={},sectionNames={};for(const k of Object.keys(GROUPS)){categoryNames[k]=f[k].value.trim();if(!categoryNames[k]||/[<>]/.test(categoryNames[k]))throw Error('Use plain text names.');}for(const s of SECTIONS){sectionNames[s.key]=f[s.key].value.trim();if(!sectionNames[s.key]||/[<>]/.test(sectionNames[s.key]))throw Error('Use plain text names.');}await setDoc(doc(db,'appConfig','experience'),{categoryNames,sectionNames},{merge:true});Object.assign(experienceConfig,{categoryNames,sectionNames});applyExperienceLabels();toast('Names saved','ok');}catch(error){toast(error.message,'err');}};}
+
+async function mountExtraReports(){if($('extraReportList'))return;const host=document.createElement('section');host.className='card mt-2';host.innerHTML='<h3>AI / Random question reports</h3><div id="extraReportList">Loading…</div>';$('adminContent')?.append(host);try{const snap=await getDocs(query(collection(db,'extraQuestionReports'),where('status','==','open'),limit(30)));if(!host.isConnected)return;$('extraReportList').innerHTML=snap.docs.map(d=>'<article class="card"><strong>'+esc(d.data().setName)+'</strong><p>'+esc(d.data().question)+'</p><p>'+esc(d.data().reason)+'</p><button class="btn btn-ghost" data-resolve-extra="'+esc(d.id)+'">Resolve</button></article>').join('')||'<p>No open reports.</p>';host.querySelectorAll('[data-resolve-extra]').forEach(b=>b.onclick=async()=>{try{await updateDoc(doc(db,'extraQuestionReports',b.dataset.resolveExtra),{status:'resolved',resolvedAt:serverTimestamp()});b.closest('article').remove();}catch(e){toast(e.message,'err');}});}catch(e){host.textContent=e.message;}}
+
+async function loadPastList(force=false){const s=experienceSession;if(!s||s.pastLoading||!force&&(s.pastLoaded||s.pastError))return;s.pastLoading=true;try{const snap=await getDocFromServer(doc(db,'appConfig','pastTests'));if(experienceSession!==s)return;s.past=snap.data()?.sets||[];s.pastLoaded=true;s.pastError='';}catch{s.pastError='Unable to load sets. Tap Refresh to retry.';}finally{s.pastLoading=false;if(experienceSession===s&&state.screen==='past-sets')render();}}
+
+async function startPastMock(id){const uid=requireSession(),screen=state.screen;showPreparing('Past Mock Test','Preparing questions…');try{const set=await readExtraBank('past',id);if(state.user?.uid!==uid||state.screen!==screen)return;launchExtraExam(set);}catch(e){toast(e.message,'err');}finally{closeModal();}}
+
+function extraCollection(kind){return kind==='ai'?{catalog:'aiTests',bank:'aiMockTests',prefix:'ai_'}:kind==='past'?{catalog:'pastTests',bank:'pastQuestionBanks',prefix:'past_'}:{catalog:'officialExtras',bank:'officialExtraBanks',prefix:'official_',group:kind==='officialOct'?OCT:kind==='officialDec'?DEC:null};}
+
+async function loadAdditionalOfficialSets(force=false){const s=experienceSession;if(!s||s.officialLoading||!force&&(s.officialLoaded||s.officialError))return;s.officialLoading=true;try{const snap=await getDocFromServer(doc(db,'appConfig','officialExtras'));if(experienceSession!==s)return;s.official=snap.data()?.sets||[];s.officialLoaded=true;s.officialError='';}catch{s.officialError='Additional sets could not load. Tap Refresh.';}finally{s.officialLoading=false;if(experienceSession===s&&state.screen==='sets')mountAdditionalOfficialSets();}}
+
+function mountAdditionalOfficialSets(){if(state.screen!=='sets')return;const main=document.querySelector('#app > .wrap');if(!main)return;void loadAdditionalOfficialSets();let host=$('additionalOfficialSets');if(!host){host=document.createElement('section');host.id='additionalOfficialSets';main.append(host);}const sets=(experienceSession?.official||[]).filter(s=>s.group===studentGroup()&&(s.isPublished||state.isAdmin));host.innerHTML=sets.map(s=>'<button type="button" class="set-card" data-extra-official="'+esc(s.id)+'"><span class="set-kana"><img class="app-brand-image" src="./icons/icon-512.png" alt="Dream Japan"></span><span class="set-info"><strong>'+esc(s.name)+'</strong><em>'+s.duration+' min · '+s.questionCount+' questions</em></span><span class="badge badge-info">'+(s.isPublished?(s.access==='free'?'Free':'Premium'):'Draft')+'</span></button>').join('')+(experienceSession?.officialError?'<p>'+esc(experienceSession.officialError)+'</p>':'')+'<button class="btn btn-ghost btn-sm" id="refreshOfficialExtras">Refresh additional sets</button>';host.querySelectorAll('[data-extra-official]').forEach(b=>b.onclick=()=>{modal('Official Mock Test','<p>The same section, timer and scoring rules apply.</p><label><input type="checkbox" id="agreeExtraOfficial"> I am ready to start.</label>',[{label:'Cancel',cls:'btn-ghost'},{label:'Start exam',keepOpen:true,onClick:()=>{if(!$('agreeExtraOfficial').checked)return toast('Confirm you are ready.','warn');void startAdditionalOfficial(b.dataset.extraOfficial);}}]);});$('refreshOfficialExtras').onclick=()=>loadAdditionalOfficialSets(true);}
+
+async function startAdditionalOfficial(id){const uid=requireSession(),screen=state.screen;showPreparing('Official Mock Test','Preparing questions…');try{const set=await readExtraBank('official',id);if(state.user?.uid!==uid||state.screen!==screen)return;launchExtraExam(set);}catch(e){toast(e.message,'err');}finally{closeModal();}}
+
+async function saveAdditionalOfficialResult(result){
+ const uid=requireSession(),latestRef=doc(db,'users',uid,'latestExtraOfficialResults',result.sourceId),rankRef=doc(db,'leaderboardAdditional',uid),attemptRef=doc(db,'users',uid,'extraResults',result.attemptId);
+ const saved=await runTransaction(db,async tx=>{const [old,ranking,attempt]=await Promise.all([tx.get(latestRef),tx.get(rankRef),tx.get(attemptRef)]),before=old.data(),rank=ranking.data()||{};if(before?.attemptId===result.attemptId)return before;if(before&&resultTime(before)>resultTime(result))throw Error('A newer attempt is already saved.');const data={...compactExtraResult(result),attemptCount:(before?.attemptCount||0)+1,cloudSaved:true,submittedAt:new Date(resultTime(result)),savedAt:serverTimestamp()},count=(rank.setCount||0)+(before?0:1),points=(rank.totalPercentage||0)+result.percentage-(before?.percentage||0),time=(rank.totalTimeUsed||0)+result.timeUsed-(before?.timeUsed||0);tx.set(latestRef,data);if(!attempt.exists())tx.set(attemptRef,data);tx.set(rankRef,{name:String(state.profile?.name||'Student').slice(0,80),setCount:count,totalPercentage:points,totalTimeUsed:time,averagePercentage:Math.round(points*100/count)/100,lastSetId:result.sourceId,updatedAt:serverTimestamp()});return data;});
+ clearFastReads('spark-combined-ranking');loadedViews.delete(`${uid}:combined-leaderboard`);if(state.user?.uid===uid){result.cloudSaved=true;result.attemptCount=saved.attemptCount;saveResult(result);}return result;
+}
+
+async function deleteOriginalOfficialSet(idx){if(!state.isAdmin)return;if(!await confirmAction('Delete '+setMeta(idx).name+' and its questions? Back up the set first. Existing account/results/history and its stable ID will remain.'))return;try{await writeBanks([idx],banks=>banks.set(idx,[]));await updateSetSettings(idx,()=>({deleted:true,isPublished:false}));renderMockSettings();toast('Set deleted; history preserved.','ok');}catch(e){toast(e.message,'err');}}
+
+function compactExtraResult(result){const {ownerUid,...clean}=JSON.parse(JSON.stringify(result));clean.sections=(result.sections||[]).map(({items,...section})=>({...section,items:(items||[]).map(it=>({idx:it.idx,sourceId:it.sourceId,questionId:it.questionId,yourAns:it.yourAns??null,correctAns:it.correctAns}))}));return JSON.parse(JSON.stringify(clean));}
+
+async function rebuildExtraReview(result){await assertExperienceAccess();if(!result.source||!Array.isArray(result.sourceVersions)||!result.sourceVersions.length)throw Error('Detailed answers are unavailable for this older attempt.');const banks=new Map();for(const source of result.sourceVersions){const bank=await readExtraBank(result.source,source.id);if(bank.version!==source.version)throw Error('This set has changed. Detailed answers for the old version are unavailable.');banks.set(source.id,bank);}if(!result.sections?.some(s=>s.items?.some(it=>typeof it.q==='string'))){result.sections=(result.sections||[]).map(s=>({...s,items:(s.items||[]).map(it=>{const q=banks.get(it.sourceId)?.sections.flatMap(sec=>sec.questions).find(q=>q.id===it.questionId);if(!q)throw Error('The original question is unavailable.');return {...it,q:q.q,p:q.p,img:q.img,au:q.au,o:q.o,explanation:q.explanation||''};})}));}return result;}
+
+async function deleteManagedSet(spec,id){await runTransaction(db,async tx=>{const ref=doc(db,'appConfig',spec.catalog),identityRef=doc(db,'setIdentities',id),[catalogSnap,identity]=await Promise.all([tx.get(ref),tx.get(identityRef)]),sets=catalogSnap.data()?.sets||[],meta=sets.find(s=>s.id===id);if(!meta)throw Error('Set was already deleted.');const next=sets.filter(s=>s.id!==id);tx.set(ref,{sets:next,byId:Object.fromEntries(next.map(s=>[s.id,s]))});tx.delete(doc(db,spec.bank,id));tx.set(identityRef,{id,idx:meta.idx,category:meta.group||(spec.catalog==='aiTests'?'ai':'past'),version:Math.max(meta.version||0,identity.data()?.version||0),deleted:true,updatedAt:serverTimestamp()});tx.set(doc(db,'setNumbers',String(meta.idx)),{id,idx:meta.idx});});}
+
+async function retryExtraResult(result){if(result.setIdx===900001)return navigate('tests');if(result.source==='past')return navigate('past-sets');if(result.source==='official'){try{const snap=await getDocFromServer(doc(db,'appConfig','officialExtras')),meta=(snap.data()?.sets||[]).find(s=>s.id===result.sourceId);if(!meta?.isPublished)throw Error('This test is unavailable.');return navigate('sets',{group:meta.group});}catch(e){toast(e.message,'err');return navigate('tests');}}return navigate('ai-tests');}
+
+void readAppConfig().then(updateInstallBanner).catch(()=>{});
+
+function deploymentReadOnly(){const mode=document.querySelector('meta[name="dream-japan-mode"]')?.content||'auto';if(mode==='preview')return true;if(mode==='live')return false;return !((location.origin==='https://deepakrajpant.github.io'&&/^\/Info(?:\/|$)/.test(location.pathname))||location.origin==='https://drpant.com.np');}
+function requireWritableDeployment(){if(deploymentReadOnly())throw Error('This preview is read-only. Enable live mode in index.html only after validating the rules, using a dedicated test account.');}
+async function setDoc(...args){requireWritableDeployment();return firebase_setDoc(...args);}
+async function updateDoc(...args){requireWritableDeployment();return firebase_updateDoc(...args);}
+async function addDoc(...args){requireWritableDeployment();return firebase_addDoc(...args);}
+async function deleteDoc(...args){requireWritableDeployment();return firebase_deleteDoc(...args);}
+function writeBatch(...args){const batch=firebase_writeBatch(...args),commit=batch.commit.bind(batch);batch.commit=async(...options)=>{requireWritableDeployment();return commit(...options);};return batch;}
+function runTransaction(database,callback,...options){return firebase_runTransaction(database,tx=>callback({get:tx.get.bind(tx),set:(...a)=>{requireWritableDeployment();return tx.set(...a);},update:(...a)=>{requireWritableDeployment();return tx.update(...a);},delete:(...a)=>{requireWritableDeployment();return tx.delete(...a);}}),...options);}
+
+function openSuccessFeedback(){
+ const session=experienceSession;if(!session||session.uid!==state.user?.uid)return;
+ modal('Share your success','<form id="feedbackForm" class="dj-feedback-form"><label for="feedbackRating">Rating</label><select id="feedbackRating" class="input">'+[5,4,3,2,1].map(n=>'<option value="'+n+'">'+n+(n===1?' star':' stars')+'</option>').join('')+'</select><label for="feedbackText">Your experience</label><textarea id="feedbackText" class="input" maxlength="2000" rows="4" required></textarea><label class="dj-check"><input type="checkbox" id="feedbackPassed" required> <span>I passed my exam and consent to sharing my name and experience.</span></label><button type="submit" class="btn btn-primary btn-block" id="submitFeedback">Submit feedback</button></form>',[{label:'Close',cls:'btn-ghost'}]);
+ $('feedbackForm').onsubmit=async event=>{event.preventDefault();if(state.user?.uid!==session.uid){closeModal();return;}const text=$('feedbackText').value.trim();if(text.length<10||!$('feedbackPassed').checked)return toast('Write at least 10 characters and confirm your consent.','warn');const button=$('submitFeedback');button.disabled=true;try{await setDoc(doc(db,'studentFeedback',session.uid),{uid:session.uid,name:String(state.profile.name||'Student').slice(0,80),text,rating:Number($('feedbackRating').value),passed:true,status:'pending',updatedAt:serverTimestamp()});if(state.user?.uid!==session.uid)return;closeModal();$('shareSuccessBtn')?.focus();toast('Thank you. Your feedback was submitted.','ok');}catch(error){toast(error.message,'err');}finally{if(button.isConnected)button.disabled=false;}};
+ $('feedbackText').focus();
+}
+
+function bindPasswordToggles(){
+ document.querySelectorAll('input[type="password"], input[data-password-field]').forEach(input=>{
+  if(input.parentElement?.classList.contains('dj-password-field'))return;
+  input.dataset.passwordField='true';input.autocomplete=input.id==='loginPass'?'current-password':'new-password';
+  const label=input.closest('.field')?.querySelector('label');if(label&&!label.htmlFor)label.htmlFor=input.id;
+  const wrapper=document.createElement('div');wrapper.className='dj-password-field';input.before(wrapper);wrapper.append(input);
+  const button=document.createElement('button');button.type='button';button.className='dj-password-toggle';button.dataset.passwordToggle='1';button.setAttribute('aria-controls',input.id);wrapper.append(button);
+  const paint=()=>{const visible=input.type==='text',name=visible?'Hide password':'Show password';button.setAttribute('aria-label',name);button.setAttribute('aria-pressed',String(visible));button.title=name;button.innerHTML='<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12s3-7 10-7 10 7 10 7-3 7-10 7S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/>'+(visible?'<path d="m3 3 18 18"/>':'')+'</svg>';};
+  paint();button.onclick=()=>{input.type=input.type==='password'?'text':'password';paint();};
+ });
+}
+
+// Capture only syntactically valid invite codes; Auth redirect may clear the URL.
+try{const code=new URL(location.href).searchParams.get('invite');if(/^DJ-[0-9]{12}$/.test(code||''))djSessionStorage.setItem('pendingInvite',code);}catch{}
+async function openInvite(){const s=experienceSession;if(!s)return;modal('Invite a friend','<p id="referralStatus" role="status">Loading your invite…</p><div id="referralActions"></div>');try{s.referral=await experienceCall('ensureReferral');if(experienceSession===s&&$('referralStatus'))drawReferral();}catch(e){if($('referralStatus'))$('referralStatus').textContent=e.message;}}
+function drawReferral(){const s=experienceSession,r=s?.referral;if(!r||!$('referralStatus'))return;$('referralStatus').textContent='Your code: '+r.code+' · Reward credit: NPR '+(r.balance||0);$('referralActions').innerHTML='<div class="dj-invite-actions"><button type="button" class="btn btn-primary" id="shareReferral">Share invite link</button><button type="button" class="btn btn-ghost" id="copyInvite">Copy code</button></div>'+(r.locked?'<p>Your invite code is locked after premium activation.</p>':'<label>Friend’s invite code<input id="friendCode" class="input" maxlength="32" value="'+esc(r.appliedCode||'')+'"></label><div class="dj-invite-actions"><button type="button" class="btn btn-ghost" id="pasteInvite">Paste</button><button type="button" class="btn btn-primary" id="saveReferral">Save invite</button></div>');$('copyInvite').onclick=()=>copyText(r.code);$('shareReferral').onclick=async()=>{const url=new URL(location.href);url.searchParams.set('invite',r.code);url.hash='';const text=experienceConfig.referralMessage.replaceAll('{code}',r.code).replaceAll('{amount}',String(rewardAmount(experienceConfig)))+'\n'+url.href;try{if(navigator.share)await navigator.share({title:'Dream Japan invitation',text});else await copyText(text);}catch(e){if(e.name!=='AbortError')await copyText(text);}};if($('pasteInvite'))$('pasteInvite').onclick=async()=>{try{const raw=await navigator.clipboard.readText();let code=raw.trim();try{code=new URL(code).searchParams.get('invite')||code;}catch{}$('friendCode').value=code.toUpperCase();}catch{toast('Touch and hold the code field, then choose Paste.','warn');$('friendCode')?.focus();}};if($('saveReferral'))$('saveReferral').onclick=async()=>{const b=$('saveReferral');b.disabled=true;try{await experienceCall('applyReferral',{code:$('friendCode').value.trim().toUpperCase()});s.referral=null;s.inviteApplied=true;await openInvite();toast('Invite saved','ok');}catch(e){toast(e.message,'err');}finally{if(b.isConnected)b.disabled=false;}};}
+async function applyInviteLink(s){if(state.isAdmin||deploymentReadOnly())return;const code=djSessionStorage.getItem('pendingInvite');if(!code||s.applyingInvite)return;s.applyingInvite=true;try{const r=await experienceCall('ensureReferral');if(experienceSession!==s)return;s.referral=r;if(!r.locked&&!r.appliedCode&&r.code!==code){await experienceCall('applyReferral',{code});s.referral={...r,appliedCode:code};s.inviteApplied=true;toast('Your invitation was saved.','ok');}djSessionStorage.removeItem('pendingInvite');const url=new URL(location.href);url.searchParams.delete('invite');history.replaceState(history.state,'',url.href);}catch(e){if(!/offline|network|unavailable/i.test(e.message||''))djSessionStorage.removeItem('pendingInvite');toast(e.message,'warn');}finally{s.applyingInvite=false;}}
+function noticeEligible(n){return notificationVisible(n,experienceSession,state.profile,state.screen,Date.now());}
+
+function mountHomeNotices(){if(state.screen!=='home')return;const s=experienceSession,main=document.querySelector('.home-main');if(!s||!main)return;let host=$('homeNoticeCards');if(!host){host=document.createElement('section');host.id='homeNoticeCards';host.className='dj-home-notices';host.setAttribute('aria-label','Updates');const feedback=$('djFeedback');if(feedback)feedback.before(host);else main.append(host);}const rows=s.notifications.filter(n=>n.placement==='home'&&noticeEligible(n)).sort((a,b)=>securityMs(b.createdAt)-securityMs(a.createdAt));const sig=JSON.stringify(rows);if(host.dataset.signature===sig)return;host.dataset.signature=sig;host.hidden=!rows.length||state.isAdmin;host.innerHTML=rows.map(n=>'<article class="notice-'+(n.type==='invite'?'invite':n.type==='warning'?'warning':'announcement')+'">'+noticeCardBody(n)+'</article>').join('');bindNoticeButtons(host,rows);}
+
+
+
+function syncStartupLoader(){let host=$('startupLoader');const waiting=!authHasResolved||state.user&&(state.screen==='loading'||!state.profile||!state.isAdmin&&(!state.authoritativeProfile||!experienceSession?.ready)&&!experienceSession?.error);if(waiting){if(!host){host=document.createElement('div');host.id='startupLoader';host.className='startup-loader';host.setAttribute('role','status');host.innerHTML='<div class="startup-emblem"><img src="./icons/icon-512.png" alt="Dream Japan" width="112" height="112"></div><p>Opening your learning space</p>';document.body.append(host);}host.hidden=false;}else if(host)host.hidden=true;}
+function rewardAmount(p){const amount=Number(p.referralAmountEach??50);if(!Number.isSafeInteger(amount)||amount<0||amount>100000)throw Error('Invalid invite credit configuration.');return amount;}
+function confirmAction(message){return new Promise(resolve=>{let observer;const finish=value=>{observer?.disconnect();resolve(value);};modal('Please confirm','<p>'+esc(message)+'</p>',[{label:'Cancel',onClick:()=>finish(false)},{label:'Confirm',cls:'btn-primary',onClick:()=>finish(true)}]);observer=new MutationObserver(()=>{if(!$('modal').classList.contains('show'))finish(false);});observer.observe($('modal'),{attributes:true,attributeFilter:['class']});});}
+function mountRewardSettings(){if(!state.isAdmin||$('rewardSettings'))return;const host=document.createElement('section');host.className='card mt-2';host.innerHTML='<h3>Invite credit settings</h3><form id="rewardSettings"><label><input name="enabled" type="checkbox" '+(experienceConfig.referralEnabled!==false?'checked':'')+'> Enable credits for future qualifying purchases</label><label>Credit per student (Rs.)<input name="amount" class="input" type="number" min="0" max="100000" step="1" value="'+rewardAmount(experienceConfig)+'" required></label><button class="btn btn-primary">Save credit settings</button></form><h4 class="mt-2">Adjust a student’s credit</h4><form id="adjustReward"><label>Student UID<input class="input" name="uid" required></label><label>Adjustment in Rs. (positive or negative)<input class="input" name="delta" type="number" step="1" min="-100000" max="100000" required></label><label>Audit reason<input class="input" name="reason" maxlength="300" required></label><button class="btn btn-ghost">Review adjustment</button></form><button type="button" class="btn btn-ghost mt-2" id="viewCreditAudit">View credit and audit</button><div id="creditAuditDetails" aria-live="polite"></div><p class="muted small">Changes affect future approvals. Existing receipts retain their amount. Credit records do not transfer cash.</p>';$('loadRewards')?.closest('section')?.before(host);$('rewardSettings').onsubmit=async e=>{e.preventDefault();const b=e.submitter;b.disabled=true;try{const p={referralEnabled:e.target.elements.enabled.checked,referralAmountEach:Number(e.target.elements.amount.value)};rewardAmount(p);await setDoc(doc(db,'appConfig','experience'),p,{merge:true});Object.assign(experienceConfig,p);toast('Invite credit settings saved','ok');}catch(e){toast(e.message,'err');}finally{b.disabled=false;}};$('viewCreditAudit').onclick=()=>viewCreditAudit($('adjustReward').elements.uid.value.trim());$('adjustReward').onsubmit=async e=>{e.preventDefault();const f=e.target.elements,uid=f.uid.value.trim(),delta=Number(f.delta.value),reason=f.reason.value.trim();if(!uid||uid.includes('/')||!Number.isSafeInteger(delta)||!delta||Math.abs(delta)>100000||!reason)return toast('Enter a UID, whole-number adjustment and reason.','warn');if(!await confirmAction('Apply Rs. '+delta+' credit adjustment to '+uid+'?'))return;const b=e.submitter;b.disabled=true;try{await adjustRewardCredit(uid,delta,reason,uuid());if(experienceSession)experienceSession.referral=null;toast('Credit adjusted and audit saved','ok');}catch(e){toast(e.message,'err');}finally{b.disabled=false;}};}
+async function adjustRewardCredit(uid,delta,reason,id){if(!state.isAdmin)throw Error('Administrator required.');if(!Number.isSafeInteger(delta)||!delta||Math.abs(delta)>100000||!reason.trim()||reason.length>300)throw Error('Invalid adjustment.');const account=doc(db,'referralAccounts',uid),audit=doc(db,'adminAuditLogs','credit_'+id);await runTransaction(db,async tx=>{const [a,prior]=await Promise.all([tx.get(account),tx.get(audit)]);if(prior.exists())return;if(!a.exists())throw Error('Ask this student to open Invite first.');const before=Number(a.data().balance||0),after=before+delta;if(!Number.isSafeInteger(after)||after<0)throw Error('Credit balance cannot be negative.');tx.update(account,{balance:after});tx.set(audit,{action:'inviteCreditAdjustment',uid,delta,before,after,reason,actor:state.user.uid,createdAt:serverTimestamp()});});}
+
+async function viewCreditAudit(uid){if(!state.isAdmin)return;if(!uid||uid.includes('/'))return toast('Enter a student UID first.','warn');const host=$('creditAuditDetails');host.textContent='Loading credit details…';try{const [account,logs]=await Promise.all([getDocFromServer(doc(db,'referralAccounts',uid)),getDocs(query(collection(db,'adminAuditLogs'),where('uid','==',uid),limit(20)))]);if(!host.isConnected)return;host.innerHTML='<p><strong>Credit: Rs. '+Number(account.data()?.balance||0)+'</strong></p><p>Inviter: '+esc(account.data()?.referredBy||'None')+'</p>'+logs.docs.map(d=>d.data()).filter(a=>a.action==='inviteCreditAdjustment').sort((a,b)=>securityMs(b.createdAt)-securityMs(a.createdAt)).map(a=>'<p>'+esc(a.reason)+' · Rs. '+Number(a.delta)+' · '+Number(a.before)+' → '+Number(a.after)+' · Admin: '+esc(a.actor)+' · '+esc(securityWhen(a.createdAt))+'</p>').join('')+'<p class="muted small">Up to 20 matching audit records. Purchase credits are listed in View rewards.</p>';}catch(e){host.textContent=e.message;}}
+
+function classifyCaptureSwipe(points,touches,elapsed){if(elapsed>1000||touches.length!==3||points.length!==3)return 'reject';const now=new Map(touches.map(t=>[t.identifier,t]));const moves=points.map(p=>{const t=now.get(p.id);return t?{dx:t.clientX-p.x,dy:t.clientY-p.y}:null;});if(moves.some(m=>!m||Math.abs(m.dx)>42||m.dy< -12))return 'reject';return moves.every(m=>m.dy>=60)&&Math.max(...moves.map(m=>m.dy))-Math.min(...moves.map(m=>m.dy))<=44?'signal':'pending';}
+function noticeStorageKey(n,s){return 'dj_notice_'+s.uid+'_'+n.id+(n.revision?'_'+n.revision:'');}
+function notificationVisible(n,s,profile,screen,now){if(!s||n.active===false||n.targetUid&&!['all',s.uid].includes(n.targetUid)||n.startsAt&&securityMs(n.startsAt)>now||n.expiresAt&&securityMs(n.expiresAt)<=now)return false;if(n.screen&&n.screen!=='all'&&n.screen!==screen)return false;if(n.placement==='home'&&screen!=='home')return false;if(!n.localSecurity&&['exam','practice'].includes(screen)&&n.screen!=='all'&&n.screen!==screen)return false;const paid=securityMs(profile?.premium?.expiry)>now,a=n.audience||'all';if(a==='premium'&&!paid||a==='free'&&paid||a==='expired'&&(!profile?.premium||paid)||a==='new'&&(!securityMs(profile?.createdAt)||now-securityMs(profile.createdAt)>30*86400000))return false;if(n.trigger==='invite'&&!s.inviteApplied&&!s.referral?.appliedCode)return false;let dismissed=0;try{dismissed=Number(djLocalStorage.getItem(noticeStorageKey(n,s)))||0;}catch{}if(dismissed&&(!(n.repeatHours>0)||now-dismissed<n.repeatHours*3600000))return false;s.noticeStarted ||=new Map();const key=noticeStorageKey(n,s);if(!s.noticeStarted.has(key)||n.repeatHours>0&&now-s.noticeStarted.get(key)>=n.repeatHours*3600000)s.noticeStarted.set(key,now);return !(n.displaySeconds>0&&now-s.noticeStarted.get(key)>=n.displaySeconds*1000);}
+function bindNoticeButtons(host,rows){host.querySelectorAll('[data-dismiss-notice]').forEach(b=>b.onclick=()=>{const n=rows.find(n=>n.id===b.dataset.dismissNotice);try{djLocalStorage.setItem(noticeStorageKey(n,experienceSession),String(Date.now()));}catch{}host.dataset.signature='';mountNotifications();mountHomeNotices();});host.querySelectorAll('[data-notice-invite]').forEach(b=>b.onclick=()=>openInvite());}
+function noticeCardBody(n){return '<div class="notice-heading"><img src="./icons/icon-512.png" alt="Dream Japan"><strong>'+esc(n.title)+'</strong></div>'+(n.placement==='home'?'<div>'+passageHTML(n.message)+'</div>':'<p>'+esc(n.message)+'</p>')+(n.type==='invite'?'<button type="button" class="btn notice-cta" data-notice-invite="'+esc(n.id)+'">Invite friend</button>':'')+(n.closeable!==false?'<button type="button" aria-label="Dismiss notification" data-dismiss-notice="'+esc(n.id)+'">×</button>':'');}
+function resetNotificationEditor(){const f=$('notificationForm');if(!f)return;f.reset();f.elements.noticeId.value='';delete f.dataset.createdAt;delete f.dataset.active;$('noticeEditMode').textContent='Creating a new notification';}
+function bindNotificationEditor(){const form=$('notificationForm');mountNotificationJSONTools();$('newNotice').onclick=resetNotificationEditor;form.onsubmit=async e=>{e.preventDefault();const b=e.submitter;b.disabled=true;try{const f=form.elements,targetUid=f.targetUid.value.trim(),title=f.title.value.trim(),message=f.message.value.trim(),id=f.noticeId.value.trim(),startsAt=f.startsAt.value?new Date(f.startsAt.value):null,expiresAt=f.expiresAt.value?new Date(f.expiresAt.value):null,displaySeconds=Number(f.displaySeconds.value),repeatHours=Number(f.repeatHours.value);if(!targetUid||targetUid.includes('/')||!title||title.length>120||!message||message.length>4000)throw Error('Fill target, title and message within the limits.');if(startsAt&&!Number.isFinite(startsAt.getTime())||expiresAt&&!Number.isFinite(expiresAt.getTime())||startsAt&&expiresAt&&expiresAt<=startsAt)throw Error('Enter valid start and expiry times.');if(!Number.isFinite(displaySeconds)||displaySeconds<0||displaySeconds>86400||!Number.isFinite(repeatHours)||repeatHours<0||repeatHours>8760)throw Error('Invalid display/repeat duration.');if(targetUid!=='all'){const student=await getDocFromServer(doc(db,'users',targetUid));if(!student.exists())throw Error('Student UID not found. Copy the Firebase UID from the student security profile.');}const ref=id?doc(db,'appNotifications',id):doc(collection(db,'appNotifications'));await setDoc(ref,{targetUid,title,message,type:f.noticeType.value,audience:f.audience.value,screen:f.screen.value,placement:f.placement.value,trigger:f.trigger.value,displaySeconds,repeatHours,startsAt,expiresAt,active:form.dataset.active!=='false',closeable:f.closeable.checked,revision:String(Date.now()),updatedAt:serverTimestamp(),createdAt:id&&Number(form.dataset.createdAt)?new Date(Number(form.dataset.createdAt)):serverTimestamp()});resetNotificationEditor();await loadAdminNotices();toast(id?'Notification updated':'New notification saved','ok');}catch(err){toast(err.message,'err');}finally{b.disabled=false;}};}
+
+function notificationJSONExample(){return {schemaVersion:1,notifications:[{title:'Invite a friend',message:'Invite your friend and earn reward credit after a verified premium purchase.',type:'invite',targetUid:'all',audience:'all',screen:'home',placement:'home',trigger:'manual',active:true,closeable:true,displaySeconds:0,repeatHours:0,startsAt:null,expiresAt:null}]};}
+function notificationPrompt(){return 'Create Dream Japan notification JSON. Output JSON only, matching this exact example: '+JSON.stringify(notificationJSONExample(),null,2)+'\nUse schemaVersion=1 and notifications array (1–30 entries). Each entry requires title (1–120 characters), message (1–4000 characters), targetUid (all or an actual Firebase UID supplied by admin). Types: announcement, invite, warning, message. Audiences: all, free, premium, expired, new. Screens: all, home, profile, tests, exam, practice. Placement: center or home. Triggers: manual, login, invite. Invite type automatically adds an Invite friend action; invite trigger means after a referral code is applied, not an invitation offer. displaySeconds: integer 0–86400 (0 stays until dismissed). repeatHours: number 0–8760. active and closeable must be booleans. startsAt/expiresAt: null or ISO timestamp with timezone; expiry must follow start. Optional id uses letters, digits, underscore or hyphen, max120; include only to edit a known existing notification. Never invent user IDs. Do not include createdAt, updatedAt, revision or other fields. Home message allows safe basic HTML (p, strong, br, lists); no scripts, handlers, links or white text. Use plain text for centered messages. New entries without id create independent notices. Existing IDs require explicit overwrite confirmation in the importer. No paid AI API is needed.';}
+function validateNotificationJSON(value){if(!value||typeof value!=='object'||Array.isArray(value)||value.schemaVersion!==1||Object.keys(value).some(k=>!['schemaVersion','notifications'].includes(k))||!Array.isArray(value.notifications)||!value.notifications.length||value.notifications.length>30)throw Error('Use schemaVersion 1 with 1–30 notifications.');const allowed=['id','title','message','targetUid','type','audience','screen','placement','trigger','active','closeable','displaySeconds','repeatHours','startsAt','expiresAt'],ids=new Set();return value.notifications.map((row,i)=>{const fail=m=>{throw Error('Notification '+(i+1)+': '+m);};if(!row||typeof row!=='object'||Array.isArray(row)||Object.keys(row).some(k=>!allowed.includes(k)))fail('Unknown or invalid fields.');const d={...row};for(const [key,max]of [['title',120],['message',4000],['targetUid',128]]){if(typeof d[key]!=='string'||!d[key].trim()||d[key].length>max)fail('Invalid '+key);d[key]=d[key].trim();}if(d.targetUid.includes('/'))fail('Use a Firebase UID or all.');if(d.id!==undefined){if(typeof d.id!=='string'||!/^[A-Za-z0-9_-]{1,120}$/.test(d.id)||ids.has(d.id))fail('Invalid or repeated id.');ids.add(d.id);}for(const [key,options]of Object.entries({type:['announcement','invite','warning','message'],audience:['all','free','premium','expired','new'],screen:['all','home','profile','tests','exam','practice'],placement:['center','home'],trigger:['manual','login','invite']})){d[key]??=options[0];if(!options.includes(d[key]))fail('Invalid '+key);}for(const key of ['active','closeable']){d[key]??=true;if(typeof d[key]!=='boolean')fail(key+' must be boolean.');}d.displaySeconds??=0;d.repeatHours??=0;if(!Number.isInteger(d.displaySeconds)||d.displaySeconds<0||d.displaySeconds>86400||typeof d.repeatHours!=='number'||!Number.isFinite(d.repeatHours)||d.repeatHours<0||d.repeatHours>8760)fail('Invalid timing numbers.');for(const key of ['startsAt','expiresAt']){d[key]??=null;if(d[key]!==null){if(typeof d[key]!=='string'||!/^\d{4}-\d\d-\d\dT.+(?:Z|[+-]\d\d:\d\d)$/.test(d[key])||!Number.isFinite(Date.parse(d[key])))fail('Invalid '+key+' ISO timestamp.');d[key]=new Date(d[key]);}}if(d.startsAt&&d.expiresAt&&d.expiresAt<=d.startsAt)fail('Expiry must follow start.');return d;});}
+function notificationJSONRow(id,d){return {id,title:String(d.title||''),message:String(d.message||''),targetUid:d.targetUid||'all',type:d.type||'announcement',audience:d.audience||'all',screen:d.screen||'all',placement:d.placement||'center',trigger:d.trigger||'manual',active:d.active!==false,closeable:d.closeable!==false,displaySeconds:Number(d.displaySeconds)||0,repeatHours:Number(d.repeatHours)||0,startsAt:securityMs(d.startsAt)?new Date(securityMs(d.startsAt)).toISOString():null,expiresAt:securityMs(d.expiresAt)?new Date(securityMs(d.expiresAt)).toISOString():null};}
+function noticeImportFingerprint(id,d){return JSON.stringify([notificationJSONRow(id,d),d.revision||'',securityMs(d.updatedAt)]);}
+async function importNotificationJSON(value){if(!state.isAdmin)throw Error('Administrator required.');const rows=validateNotificationJSON(value),refs=rows.map(d=>d.id?doc(db,'appNotifications',d.id):doc(collection(db,'appNotifications'))),before=await Promise.all(refs.map(ref=>getDocFromServer(ref))),overwrite=before.filter(x=>x.exists()).length;const preview='Import '+rows.length+' notifications: '+(rows.length-overwrite)+' new, '+overwrite+' existing IDs will be overwritten. Existing items not in this import are preserved.';if(!await confirmAction(preview))return false;const targetUIDs=[...new Set(rows.map(r=>r.targetUid).filter(uid=>uid!=='all'))];await runTransaction(db,async tx=>{const snaps=await Promise.all(refs.map(ref=>tx.get(ref))),users=await Promise.all(targetUIDs.map(uid=>tx.get(doc(db,'users',uid))));if(users.some(u=>!u.exists()))throw Error('A target Firebase UID was not found. Nothing was imported.');for(let i=0;i<rows.length;i++){if(snaps[i].exists()!==before[i].exists()||snaps[i].exists()&&noticeImportFingerprint(refs[i].id,snaps[i].data())!==noticeImportFingerprint(refs[i].id,before[i].data()))throw Error('A notification changed during review. Retry the import.');}for(let i=0;i<rows.length;i++){const {id,...d}=rows[i];tx.set(refs[i],{...d,createdAt:snaps[i].data()?.createdAt||serverTimestamp(),updatedAt:serverTimestamp(),revision:uuid()},{merge:true});}});await loadAdminNotices();resetNotificationEditor();return true;}
+async function exportNotificationJSON(){if(!state.isAdmin)throw Error('Administrator required.');let cursor;const rows=[];for(let i=0;i<10;i++){const page=await getDocsFromServer(query(collection(db,'appNotifications'),orderBy('createdAt','desc'),...(cursor?[startAfter(cursor)]:[]),limit(100)));rows.push(...page.docs.map(d=>notificationJSONRow(d.id,d.data())));if(page.size<100){if(!rows.length)throw Error('No notifications to export.');return {schemaVersion:1,notifications:rows};}cursor=page.docs.at(-1);}throw Error('More than 1000 notifications. Use selected exports; no partial file was downloaded.');}
+function mountNotificationJSONTools(){if($('notificationJSONTools'))return;const host=document.createElement('section');host.id='notificationJSONTools';host.className='notification-json-tools';host.innerHTML='<h4>Notification JSON & AI templates</h4><button type="button" class="btn btn-ghost" id="toggleNotificationJSON" aria-expanded="false">Import / export / edit JSON</button><div id="notificationJSONPanel" hidden><div class="toolbar"><button type="button" class="btn btn-ghost" id="downloadNoticePrompt">Download AI prompt</button><button type="button" class="btn btn-ghost" id="downloadNoticeExample">Example JSON</button><button type="button" class="btn btn-ghost" id="exportNotices">Export all</button><button type="button" class="btn btn-ghost" id="editNoticeJSON">Selected notice → JSON</button></div><label>Load JSON file<input type="file" id="noticeJSONFile" accept=".json,application/json"></label><label>Notification JSON<textarea class="input" id="noticeJSONEditor" rows="12" spellcheck="false"></textarea></label><button type="button" class="btn btn-primary" id="importNotices">Validate, review and import</button><p class="muted small">Up to 30 entries per import. Existing IDs require overwrite confirmation. No other notices are deleted.</p></div>';$('notificationForm').after(host);$('noticeJSONEditor').value=JSON.stringify(notificationJSONExample(),null,2);$('toggleNotificationJSON').onclick=()=>{const p=$('notificationJSONPanel');p.hidden=!p.hidden;$('toggleNotificationJSON').setAttribute('aria-expanded',String(!p.hidden));};$('downloadNoticePrompt').onclick=()=>downloadTextFile('dream-japan-notification-prompt.txt',notificationPrompt());$('downloadNoticeExample').onclick=()=>downloadJSON('dream-japan-notification-example.json',notificationJSONExample());$('noticeJSONFile').onchange=async e=>{try{const f=e.target.files[0];if(!f)return;if(f.size>262144)throw Error('Use a JSON file under 256 KB.');const text=await f.text();validateNotificationJSON(JSON.parse(text));$('noticeJSONEditor').value=text;}catch(e){toast(e.message,'err');}};$('editNoticeJSON').onclick=()=>{const id=$('notificationForm').elements.noticeId.value;if(!id)return toast('Use Edit on a saved notification first.','warn');const row=$('adminNotices')._noticeRows?.find(d=>d.id===id);if(!row)return toast('Refresh the admin list and select the notice again.','warn');$('noticeJSONEditor').value=JSON.stringify({schemaVersion:1,notifications:[notificationJSONRow(id,row.data())]},null,2);};$('exportNotices').onclick=async e=>{const b=e.currentTarget;b.disabled=true;try{downloadJSON('dream-japan-notifications.json',await exportNotificationJSON());}catch(e){toast(e.message,'err');}finally{b.disabled=false;}};$('importNotices').onclick=async e=>{const b=e.currentTarget;b.disabled=true;try{if(await importNotificationJSON(JSON.parse($('noticeJSONEditor').value)))toast('Notifications imported','ok');}catch(e){toast(e.message,'err');}finally{b.disabled=false;}};}
+
+const CAPTURE_RULES_MESSAGE='DREAM JAPAN Mock Test– Rules:\n\n1. Screenshots and screen recording are not allowed.\n2. Do not share questions or study materials.\n3. Do not share your account with others.\n4. Breaking these rules may result in an account block.\n5. Serious violations may result in a permanent ban.';
+function validCaptureContact(points){return points.length===3&&new Set(points.map(p=>p.id)).size===3&&points.every((a,i)=>points.every((b,j)=>i===j||(a.x-b.x)**2+(a.y-b.y)**2>=324));}
+function automaticBlockState(profile,activity,now=Date.now()){const reset=securityMs(profile.securityResetAt)||0,decisions=sparkDecisions(profile,activity?.spark),short=securityMs(activity?.autoShortAt),long=securityMs(activity?.autoLongAt);return {permanent:decisions.some(r=>r.action==='permanent'),until:Math.max(0,...decisions.filter(r=>r.action==='temporary').map(r=>r.until),short>reset?short+3600000:0,long>reset?long+86400000:0)};}
+function mountCategoryManagement(){if($('categoryEditorToggle')||!$('extraKind'))return;const host=document.createElement('section');host.className='card mt-2';host.innerHTML='<button type="button" class="btn btn-ghost" id="categoryEditorToggle" aria-expanded="false" aria-controls="categoryEditorPanel">Edit category and section names</button><div id="categoryEditorPanel" hidden></div>';document.querySelector('.dj-management')?.append(host);$('categoryEditorToggle').onclick=()=>{const panel=$('categoryEditorPanel');if(!$('categoryNameForm')){mountCategoryEditor();const editor=$('categoryNameForm')?.closest('section');if(editor)panel.append(editor);}panel.hidden=!panel.hidden;$('categoryEditorToggle').setAttribute('aria-expanded',String(!panel.hidden));};}
+
+function bindCapturePolicyShortcut(form){const b=$('enableCapturePolicy');if(!b)return;b.onclick=async()=>{b.disabled=true;try{const enabled=!experienceConfig.captureAutoBlock,patch={captureAutoBlock:enabled,...(enabled?{captureAutoWarn:true}:{})};await setDoc(doc(db,'appConfig','experience'),patch,{merge:true});Object.assign(experienceConfig,patch);form.elements.captureAutoBlock.checked=enabled;form.elements.captureAutoWarn.checked=experienceConfig.captureAutoWarn;paintCapturePolicy(form);toast(enabled?'Three-finger blocks enabled':'Automatic blocks disabled; existing restrictions stay in place','ok');}catch(e){toast(e.message,'err');}finally{b.disabled=false;}};b.onclick._djFast=true;}
+
+
+
+function paintCapturePolicy(form){const on=experienceConfig.captureAutoBlock===true,label=form.querySelector('.capture-policy-state strong'),b=$('enableCapturePolicy');if(label){label.textContent=on?'ON':'OFF';label.className=on?'is-on':'is-off';}if(b){b.textContent=on?'Disable three-finger blocks':'Enable three-finger threshold blocks';b.setAttribute('aria-pressed',String(on));}if($('captureModeHelp'))$('captureModeHelp').textContent=(on?'Threshold blocks are enabled.':'Threshold blocks are disabled.')+' Changes below need Save policy. Disabling does not clear an existing block.';}
+function validateAutomationRules(rules){if(!Array.isArray(rules)||rules.length>5)throw Error('Use at most 5 custom conditions.');const ids=new Set();return rules.map(value=>{if(!value||typeof value!=='object'||Array.isArray(value))throw Error('Each condition must be an object.');const r={...value,windowMinutes:value.windowMinutes??1440};if(typeof r.id!=='string'||!/^[a-zA-Z0-9_-]{1,40}$/.test(r.id)||ids.has(r.id)||!SPARK_EVENTS.includes(r.event)||!['warning','temporary','permanent'].includes(r.action)||!Number.isInteger(r.threshold)||r.threshold<1||r.threshold>10000||typeof r.message!=='string'||!r.message.trim()||r.message.length>4000||typeof r.targetUid!=='string'||!r.targetUid||r.targetUid.includes('/')||!Number.isInteger(r.windowMinutes)||r.windowMinutes<1||r.windowMinutes>1440||r.action==='temporary'&&(!Number.isInteger(r.minutes)||r.minutes<1||r.minutes>525600)||r.enabled!==undefined&&typeof r.enabled!=='boolean')throw Error('Invalid condition: '+(r.id||'missing ID'));ids.add(r.id);return r;});}
+function friendlyDuration(minutes){return minutes%1440===0?{value:minutes/1440,unit:1440}:minutes%60===0?{value:minutes/60,unit:60}:{value:minutes,unit:1};}
+function enhancePolicyInputs(form){if(form.querySelector('.policy-tiers'))return;const f=form.elements,thresholds=experienceConfig.captureThresholds||[3,5,7],minutes=experienceConfig.captureMinutes||[60,720,1440];f.captureThresholds.closest('label').hidden=true;f.captureMinutes.closest('label').hidden=true;const host=document.createElement('section');host.className='policy-tiers';host.innerHTML='<h4>Daily three-finger limits</h4><p class="muted small">Example: 3 signals → 1 hour; 5 signals → 12 hours; 7 signals → 1 day. Counts continue after a temporary block. Each day starts at Nepal midnight.</p>'+thresholds.map((count,i)=>{const d=friendlyDuration(minutes[i]);return '<div class="policy-tier" data-tier="'+i+'"><label>Signals in one day<input class="input" data-count type="number" min="1" max="10000" value="'+count+'" required></label><label>Block for<input class="input" data-duration type="number" min="1" value="'+d.value+'" required></label><label>Unit<select class="input" data-unit>'+[[1,'Minutes'],[60,'Hours'],[1440,'Days']].map(([n,t])=>'<option value="'+n+'" '+(n===d.unit?'selected':'')+'>'+t+'</option>').join('')+'</select></label><small>Level '+(i+1)+' — use higher counts and longer durations for the next level.</small></div>';}).join('');f.captureThresholds.closest('label').before(host);const raw=f.customRules,oldLabel=raw.closest('label'),oldHelp=oldLabel.nextElementSibling,section=document.createElement('section');section.className='policy-custom';section.innerHTML='<h4>Extra automatic conditions</h4><p class="muted small">Example: 5 copy attempts within a fixed 60-minute window → warning. Up to 5 conditions. A condition fires once per window; changing or disabling it does not clear old blocks.</p><div id="friendlyRuleList"></div><button type="button" class="btn btn-ghost" id="addFriendlyRule">Add condition</button><details class="mt-2"><summary>Advanced JSON (optional)</summary><div id="advancedRuleSlot"></div><button type="button" class="btn btn-ghost" id="applyRuleJSON">Apply JSON to form</button></details>';oldLabel.before(section);$('advancedRuleSlot').append(oldLabel);if(oldHelp?.tagName==='P')$('advancedRuleSlot').append(oldHelp);raw.oninput=()=>{raw.dataset.pending='true';};const discard=document.createElement('button');discard.type='button';discard.className='btn btn-ghost';discard.textContent='Use form values';discard.onclick=()=>{delete raw.dataset.pending;raw.value=JSON.stringify(readFriendlyRules(),null,2);};$('applyRuleJSON').after(discard);drawFriendlyRules(validateAutomationRules(experienceConfig.customRules||[]));$('addFriendlyRule').onclick=()=>{try{const rows=readFriendlyRules();if(rows.length>=5)throw Error('Maximum 5 conditions.');rows.push({id:'rule_'+uuid().replaceAll('-','').slice(0,25),event:'copy',threshold:5,windowMinutes:60,action:'warning',minutes:60,targetUid:'all',enabled:true,message:'Please follow the app rules.'});drawFriendlyRules(rows);}catch(e){toast(e.message,'err');}};$('applyRuleJSON').onclick=()=>{try{drawFriendlyRules(validateAutomationRules(JSON.parse(raw.value)));delete raw.dataset.pending;toast('JSON applied to form. Save policy to publish.','ok');}catch(e){toast(e.message,'err');}};}
+function drawFriendlyRules(rows){const root=$('friendlyRuleList');root.innerHTML='';rows.forEach(r=>{const card=document.createElement('div');card.className='automation-rule';card._rule={...r};const select=(key,options)=>'<select class="input" data-rule-key="'+key+'">'+options.map(([v,t])=>'<option value="'+v+'" '+(r[key]===v?'selected':'')+'>'+t+'</option>').join('')+'</select>';card.innerHTML='<div class="rule-fields"><label>Watch for'+select('event',SPARK_EVENTS.map(e=>[e,{capture:'Three-finger / capture risk',copy:'Copy attempts',paste:'Paste attempts',menu:'Context menu',shortcut:'Protected shortcut',rapid:'Rapid question requests',imageSave:'Image-save signals',audioSave:'Audio-save signals',login:'Login events'}[e]||e]))+'</label><label>After this many events<input class="input" data-rule-key="threshold" type="number" min="1" max="10000" value="'+r.threshold+'"></label><label>Window (minutes)<input class="input" data-rule-key="windowMinutes" type="number" min="1" max="1440" value="'+r.windowMinutes+'"></label><label>Action'+select('action',[['warning','Show warning'],['temporary','Temporary block'],['permanent','Permanent block']])+'</label><label data-rule-minutes>Block minutes<input class="input" data-rule-key="minutes" type="number" min="1" max="525600" value="'+(r.minutes||60)+'"></label><label>Target UID or all<input class="input" data-rule-key="targetUid" value="'+esc(r.targetUid)+'"></label><label class="full-width">Message<textarea class="input" data-rule-key="message" maxlength="4000">'+esc(r.message)+'</textarea></label><label><input data-rule-key="enabled" type="checkbox" '+(r.enabled!==false?'checked':'')+'> Enabled</label><button type="button" class="btn btn-ghost" data-remove-rule>Remove condition</button></div>';const visibility=()=>card.querySelector('[data-rule-minutes]').hidden=card.querySelector('[data-rule-key=action]').value!=='temporary';card.querySelector('[data-rule-key=action]').onchange=visibility;card.querySelector('[data-remove-rule]').onclick=()=>{card.remove();$('addFriendlyRule').disabled=root.children.length>=5;};root.append(card);visibility();});$('addFriendlyRule').disabled=rows.length>=5;}
+function readFriendlyRules(){return [...$('friendlyRuleList').children].map(card=>{const r={...card._rule};for(const input of card.querySelectorAll('[data-rule-key]'))r[input.dataset.ruleKey]=input.type==='checkbox'?input.checked:input.type==='number'?Number(input.value):input.value.trim();return r;});}
+function syncPolicyEditors(form){if(form.elements.customRules.dataset.pending)throw Error('Click Apply JSON to form, or Use form values, before Save policy.');const rows=[...form.querySelectorAll('[data-tier]')];form.elements.captureThresholds.value=JSON.stringify(rows.map(row=>Number(row.querySelector('[data-count]').value)));form.elements.captureMinutes.value=JSON.stringify(rows.map(row=>Number(row.querySelector('[data-duration]').value)*Number(row.querySelector('[data-unit]').value)));form.elements.customRules.value=JSON.stringify(validateAutomationRules(readFriendlyRules()));}
+function bindHomeStatsRefresh(){const b=$('refreshHomeStats');if(!b)return;b.onclick=()=>onceJob('home-stats-refresh',async()=>{const uid=requireSession();if(loadedViews.get(uid+':results')?.pending)return;b.disabled=true;try{clearFastReads('progress-results');invalidateResultsCache(uid);loadedViews.delete(uid+':results');const rows=await loadResults(uid);if(state.user?.uid!==uid)return;state.results=latestBySet([...rows,...state.results]);if(state.screen==='home')render();}catch(e){toast(e.message,'err');}finally{if(b.isConnected)b.disabled=false;}});}
+
+const SECURITY_HISTORY_BATCH=10;
+function historySettings(form){const f=form.elements,scope=f.scope.value,uid=f.uid.value.trim(),kind=f.kind.value,cutoff=new Date(f.cutoff.value);if(!['all','individual'].includes(scope)||!['events','actions'].includes(kind)||scope==='individual'&&(!uid||uid.includes('/')||uid.length>128)||!Number.isFinite(cutoff.getTime())||cutoff.getTime()>Date.now()+1000)throw Error('Select a valid scope, Firebase UID and a past cutoff date.');return {scope,uid,kind,cutoff};}
+function newHistoryScan(settings){return {...settings,key:JSON.stringify(settings),parentCursor:null,parentDone:settings.scope==='individual',queue:settings.scope==='individual'?[{uid:settings.uid,cursor:null}]:[],done:false,pending:[]};}
+async function loadSecurityHistoryBatch(scan){if(!state.isAdmin)throw Error('Administrator required.');if(scan.pending.length)return scan.pending;if(scan.done)return [];if(!scan.queue.length&&!scan.parentDone){const source=scan.kind==='events'?'securityActivity':'users',page=await getDocsFromServer(query(collection(db,source),orderBy(documentId()),...(scan.parentCursor?[startAfter(scan.parentCursor)]:[]),limit(5)));scan.parentCursor=page.docs.at(-1)||scan.parentCursor;scan.parentDone=page.size<5;scan.queue=page.docs.map(d=>({uid:d.id,cursor:null,latest:source==='securityActivity'?(d.data().lastEvent||''):undefined}));}if(!scan.queue.length){scan.done=scan.parentDone;return [];}const account=scan.queue[0];if(scan.kind==='events'&&account.latest===undefined){const summary=await getDocFromServer(securityActivityRef(account.uid));account.latest=summary.data()?.lastEvent||'';}const source=scan.kind==='events'?collection(securityActivityRef(account.uid),'events'):securityActions(account.uid),page=await getDocsFromServer(query(source,where('createdAt','<',scan.cutoff),orderBy('createdAt','desc'),...(account.cursor?[startAfter(account.cursor)]:[]),limit(SECURITY_HISTORY_BATCH)));const pending=page.docs.filter(d=>scan.kind!=='events'||d.id!==account.latest).map(d=>({uid:account.uid,id:d.id,path:d.ref?.path||(scan.kind==='events'?'securityActivity/'+account.uid+'/events/':'users/'+account.uid+'/securityActions/')+d.id,data:d.data()}));account.cursor=page.docs.at(-1)||account.cursor;if(page.size<SECURITY_HISTORY_BATCH)scan.queue.shift();scan.done=scan.parentDone&&!scan.queue.length;scan.pending=pending;return pending;}
+async function deleteSecurityHistoryRows(rows,scope){if(!state.isAdmin)throw Error('Administrator required.');if(rows.length>SECURITY_HISTORY_BATCH)throw Error('History batch is too large.');if(!rows.length)return;const batch=writeBatch(db);for(const row of rows){if(!/^securityActivity\/[^/]+\/events\/[^/]+$/.test(row.path)&&!/^users\/[^/]+\/securityActions\/[^/]+$/.test(row.path))throw Error('Invalid security history path.');batch.delete(doc(db,row.path));}batch.set(doc(collection(db,'adminAuditLogs')),{action:'deleteSecurityHistory',actor:state.user.uid,createdAt:serverTimestamp(),scope:scope.scope,targetUid:scope.scope==='individual'?scope.uid:'all',kind:scope.kind,cutoff:scope.cutoff,count:rows.length,paths:rows.map(row=>row.path)});await batch.commit();}
+function mountSecurityHistoryManager(){if($('securityHistoryManager'))return;const host=document.createElement('section');host.id='securityHistoryManager';host.className='card security-history-tools';const date=new Date(Date.now()-60000),local=new Date(date.getTime()-date.getTimezoneOffset()*60000).toISOString().slice(0,16);host.innerHTML='<h3>Past security history</h3><p class="muted small">Manage event logs or admin action history. Active blocks, counters, latest event and audit trail remain protected.</p><form id="securityHistoryForm"><label>Students<select class="input" name="scope"><option value="individual">Individual student</option><option value="all">All students</option></select></label><label id="historyUIDLabel">Firebase UID<input class="input" name="uid" maxlength="128"></label><label>History type<select class="input" name="kind"><option value="events">Automatic event logs</option><option value="actions">Admin action logs</option></select></label><label>Only entries before (local time)<input class="input" name="cutoff" type="datetime-local" value="'+local+'" required></label><div class="toolbar"><button type="submit" class="btn btn-primary">Load / preview</button><button type="button" class="btn btn-ghost" id="historyNext">Next batch</button><button type="button" class="btn btn-ghost" id="historyExport">Export loaded batch</button><button type="button" class="btn btn-ghost" id="historyDeleteBatch">Delete loaded batch</button><button type="button" class="btn btn-danger" id="historyDeleteMatching">Delete matching history</button></div></form><p id="historyProgress" role="status">Nothing loads until you click. Up to 10 entries per batch; up to 100 deletions per run.</p><div id="managedHistoryRows"></div>';const auto=$('loadSecurityAlerts')?.closest('section');if(auto)auto.after(host);else $('adminContent')?.append(host);const form=$('securityHistoryForm'),progress=$('historyProgress'),root=$('managedHistoryRows');let scan=null,busy=false;const settings=()=>historySettings(form);const obtain=()=>{const value=settings(),key=JSON.stringify(value);if(!scan||scan.key!==key)scan=newHistoryScan(value);return scan;};const lock=value=>{busy=value;for(const input of [...form.querySelectorAll('input,select,button'),...root.querySelectorAll('button')])input.disabled=value;};const show=()=>{root.innerHTML=(scan?.pending||[]).map((row,i)=>'<article class="history-row"><strong>'+esc(row.uid)+'</strong><small>'+securityWhen(row.data.createdAt)+' · '+esc(row.data.action||'Security event')+' · '+Number(row.data.suspicious||0)+' signals</small><button type="button" class="btn btn-ghost btn-sm" data-history-detail="'+i+'">Details</button></article>').join('')||'<p>No removable entries in this batch.</p>';root.querySelectorAll('[data-history-detail]').forEach(b=>b.onclick=()=>modal('Security history entry','<pre style="white-space:pre-wrap;overflow-wrap:anywhere">'+esc(JSON.stringify(scan.pending[Number(b.dataset.historyDetail)].data,null,2))+'</pre>'));};const preview=async(reset=false)=>{if(busy)return;lock(true);try{if(reset)scan=newHistoryScan(settings());else{obtain();if(scan.pending.length)scan.skipped=true;scan.pending=[];}await loadSecurityHistoryBatch(scan);show();progress.textContent=(scan.done?'End of matching history.':'Next batch continues this scan.')+' Latest event/counters are preserved.';}catch(e){progress.textContent=e.message;toast(e.message,'err');}finally{lock(false);}};form.elements.scope.onchange=()=>{$('historyUIDLabel').hidden=form.elements.scope.value==='all';scan=null;};form.onsubmit=e=>{e.preventDefault();void preview(true);};$('historyNext').onclick=()=>preview(false);$('historyExport').onclick=()=>{if(!scan?.pending.length)return toast('Load a batch first.','warn');downloadJSON('dream-japan-security-history.json',{scope:scan.scope,uid:scan.uid,kind:scan.kind,cutoff:scan.cutoff,entries:scan.pending});};$('historyDeleteBatch').onclick=async()=>{if(busy)return;if(!scan?.pending.length)return toast('Load a batch first.','warn');if(!await confirmAction('Delete these '+scan.pending.length+' history entries? This cannot be undone. Export them first. Active blocks and counters stay unchanged.'))return;lock(true);try{await deleteSecurityHistoryRows(scan.pending,scan);scan.pending=[];show();progress.textContent='Loaded batch deleted and audit saved. Continue with Next batch.';}catch(e){toast(e.message,'err');progress.textContent=e.message;}finally{lock(false);}};$('historyDeleteMatching').onclick=async()=>{if(busy)return;try{obtain();if(scan.skipped||scan.done&&!scan.pending.length)scan=newHistoryScan(settings());}catch(e){return toast(e.message,'err');}const target=scan.scope==='all'?'all students':scan.uid;if(!await confirmAction('Delete matching '+scan.kind+' history for '+target+' before '+scan.cutoff.toLocaleString()+'? Up to 100 entries per run. This cannot be undone. Latest events, blocks, counters and deletion audit records are kept.'))return;lock(true);const actor=state.user.uid;let deleted=0,steps=0;try{while(deleted<100&&steps++<30){if(!host.isConnected||state.user?.uid!==actor)throw Error('History panel or admin session changed.');if(!state.isAdmin)throw Error('Admin session ended.');if(!scan.pending.length)await loadSecurityHistoryBatch(scan);if(scan.pending.length){const chunk=scan.pending.slice(0,100-deleted);await deleteSecurityHistoryRows(chunk,scan);deleted+=chunk.length;scan.pending=scan.pending.slice(chunk.length);progress.textContent='Deleted '+deleted+' entries; audit saved.';}if(scan.done&&!scan.pending.length)break;}show();progress.textContent='Deleted '+deleted+' entries. '+(scan.done&&!scan.pending.length?'End of this scan.':'Run Delete matching history again to continue.');}catch(e){progress.textContent='Deleted '+deleted+' entries before stopping: '+e.message;toast(e.message,'err');}finally{lock(false);}};}
