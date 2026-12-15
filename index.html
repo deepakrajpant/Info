@@ -27,40 +27,14 @@
  <link rel="modulepreload" href="./script.js?v=6.6.0">
  <link rel="stylesheet" href="./style.css?v=6.6.0">
 <style>
-#jftDesk{display:none}
-@media (min-width:960px) and (hover:hover) and (pointer:fine){
- #app .login-wrap:has(#emailLogin){padding-right:448px}
- #app:has(.login-wrap #emailLogin) + #jftDesk{display:block;position:absolute;left:calc(50% + 16px);top:50vh;transform:translateY(-50%);width:400px;max-height:calc(100vh - 48px);overflow:auto;padding:24px;border-radius:24px;background:#fff;color:#20324b;box-shadow:0 18px 55px #3730a312;font:15px/1.6 system-ui,sans-serif}
- #jftDesk small{letter-spacing:.12em;color:#5745bc;font-weight:750}
- #jftDesk h2{font-size:24px;margin-top:6px}
- #jftDesk p{margin:6px 0 10px;color:#43536a}
- #jftDesk details{border-top:1px solid #e3e6f1;padding:10px 0}
- #jftDesk summary{cursor:pointer;font-weight:700}
- #jftDesk a{color:#4939ad;text-decoration:underline}
- #jftDesk .guide{display:block;background:#f1efff;padding:10px;border-radius:12px;text-align:center;font-weight:700;margin-top:6px}
-}
+#jftGuide{display:none}
+#app:has(.login-card #emailLogin)+#jftGuide{display:inline-flex;align-items:center;position:absolute;top:max(10px,env(safe-area-inset-top));right:max(14px,env(safe-area-inset-right));min-height:40px;background:#fff;color:#4436a0;border:1px solid #dcd9f5;border-radius:24px;font:600 14px system-ui;padding:0 16px;text-decoration:none;box-shadow:0 3px 14px #352a7610}
+#jftGuide:hover{color:#251874;background:#f7f6ff}
+#app .login-wrap:has(#emailLogin){padding-top:max(62px,calc(env(safe-area-inset-top) + 52px));padding-bottom:62px}
 </style></head>
 <body>
  <div id="startupLoader" class="startup-loader" role="status" aria-live="polite"><div class="startup-emblem"><img src="./icons/icon-512.png" alt="Dream Japan" width="112" height="112" fetchpriority="high"></div><p>Opening your learning space</p></div>
- <div id="app"></div><aside id="jftDesk" lang="ne" aria-labelledby="deskTitle">
-<small>DREAM JAPAN &nbsp; / &nbsp; JFT-BASIC</small>
-<h2 id="deskTitle">परीक्षाको तयारी</h2>
-<p>करिब ५० प्रश्न · ६० मिनेट · ४ खण्ड</p>
-<details open><summary>चारै सीपको अभ्यास</summary>
-<p><b>अक्षर र शब्द</b>　駅 (स्टेसन) र 駅前 (स्टेसनअगाडि) जस्ता शब्द जोडी बनाएर पढ्नुहोस्।</p>
-<p><b>संवाद</b>　पसलमा मूल्य सोध्न <span lang="ja">いくらですか。</span> र सामान माग्न <span lang="ja">これをください。</span> बोल्ने अभ्यास गर्नुहोस्।</p>
-<p><b>सुन्ने</b>　पहिलो पटक विषय बुझ्नुहोस्। दोस्रो पटक समय, रकम वा ठाउँ जाँच्नुहोस्।</p>
-<p><b>पढ्ने</b>　सूचनामा <span lang="ja">休み</span> (बिदा) र <span lang="ja">まで</span> (सम्म) खोजेर खुल्ने दिन र समय छुट्याउनुहोस्।</p></details>
-<details><summary>परीक्षामा समय कसरी बचाउने?</summary>
-<p>खण्ड बदल्नुअघि छुटेका उत्तर जाँच्नुहोस्। अर्को खण्डबाट फर्कन मिल्दैन। सुन्ने खण्डमा अडियो दुई पटकसम्म सुन्न सकिन्छ तर अघिल्लो प्रश्नमा फर्कन मिल्दैन।</p></details>
-<details><summary>जापानमा दैनिक जीवन र अध्ययन स्रोत</summary>
-<p>आज रेलको समय सोध्ने र भोलि काममा ढिलो हुने खबर गर्ने अभ्यास गर्नुहोस्। Irodori का दैनिक जीवनका पाठबाट संवाद छान्नुहोस्।</p>
-<a href="https://www.jpf.go.jp/jft-basic/ne/support/index.html" target="_blank" rel="noopener">Irodori र निःशुल्क पाठ ↗</a> · <a href="https://www.jpf.go.jp/jft-basic/ne/about/index.html" target="_blank" rel="noopener">परीक्षा नियम ↗</a></details>
-<details><summary>विद्यार्थीका प्रश्न र उत्तर</summary>
-<p>JFT-Basic मा A2 का लागि २००–२५० अंक चाहिन्छ। हरेक खण्डमा छुट्टै न्यूनतम अंक तोकिएको छैन।</p>
-<a href="./jft-basic-nepal.html#score" target="_blank" rel="noopener">अंक र नतिजा ↗</a> · <a href="./jft-basic-nepal.html#exam" target="_blank" rel="noopener">परीक्षाको दिन ↗</a> · <a href="./jft-basic-nepal.html#practice" target="_blank" rel="noopener">अभ्यास ↗</a></details>
-<a class="guide" href="./jft-basic-nepal.html#faq" target="_blank" rel="noopener">सबै प्रश्नोत्तर र नमुना अभ्यास ↗</a>
-</aside>
+ <div id="app"></div><a id="jftGuide" href="./jft-basic-nepal.html">JFT-Basic Guide ↗</a>
  <div id="toast" class="toast" role="status" aria-live="polite"></div>
  <div class="overlay" id="modal"></div>
  <noscript>Enable JavaScript to use Dream Japan mock tests.</noscript>
