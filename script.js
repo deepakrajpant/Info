@@ -1,6 +1,6 @@
 /* ============================================================
    Dream Japan — JFT Mock Test (3-file SPA)
-   v6.6.6 — pre-login PWA installation and reinstall detection
+   v6.7.2 — manual admin refresh and version-keyed content cache
    ============================================================ */
 import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-app.js";
 import {
@@ -10,7 +10,7 @@ import {
 } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-auth.js";
 import {
   getFirestore, doc, getDoc, setDoc as firebase_setDoc, updateDoc as firebase_updateDoc,
-  collection, query, where, getDocs, addDoc as firebase_addDoc, serverTimestamp, getDocFromServer, orderBy, limit, startAfter, runTransaction as firebase_runTransaction, deleteDoc as firebase_deleteDoc, writeBatch as firebase_writeBatch, getCountFromServer, onSnapshot, increment, getAggregateFromServer, sum, getDocsFromServer, documentId
+  collection, query, where, getDocs, addDoc as firebase_addDoc, serverTimestamp, getDocFromServer, orderBy, limit, startAfter, runTransaction as firebase_runTransaction, deleteDoc as firebase_deleteDoc, writeBatch as firebase_writeBatch, getCountFromServer, onSnapshot, increment, getAggregateFromServer, sum, getDocsFromServer, documentId, Timestamp
 } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-firestore.js";
 
 
@@ -41,7 +41,7 @@ const QUESTIONS_DOC = "jftoctnovset/QORwII8D7qLZ7wuCDW36";
 const CACHE_KEY = "dj_q_cache_v5";               // v5: localStorage + 60min
 
 const PLANS_CACHE_KEY = "dj_plans_v1";
-const PLANS_TTL = 60 * 60 * 1000;
+const PLANS_TTL = 6 * 60 * 60 * 1000;
 const PROFILE_CACHE_KEY = "dj_profile_v1";
 const PROFILE_TTL = 24 * 60 * 60 * 1000;
 const RESULTS_CACHE_KEY = "dj_results_v1";
@@ -90,12 +90,72 @@ const setMeta = idx => ({...defaultSets[idx], ...catalog.sets?.[setKey(idx)]});
 const groupSets = group => groupSetIds(group).map(setMeta).sort((a, b) => a.order - b.order || a.number - b.number);
 const groupOptions = selected => GROUP_IDS.map(group =>
   `<option value="${group}" ${group === selected ? "selected" : ""}>${GROUPS[group].label}</option>`).join("");
+// Test visibility is a presentation preference; publication, access rules and saved attempts stay intact.
+function djTestModes(){return [[DEC,"December – January Mock Tests"],[OCT,"October – November Mock Tests"],["past","Past Mock Tests"],["random","Random Mock Tests"],["practice","Section Practice"],["ai","AI Mock Tests"],["guide","JFT-Basic Guide Book"]];}
+function djIsTestShown(key){return state.isAdmin||appConfig.testVisibility?.[key]!==false;}
+function djOriginalShown(idx){return djIsTestShown(groupFor(idx))&&djIsTestShown("set_"+idx);}
+function djTestRouteShown(screen,params=state.params){
+ if(screen==="sets")return djIsTestShown(GROUPS[params?.group]?params.group:OCT);
+ if(screen==="start")return djOriginalShown(Number(params?.set||0)+1);
+ if(screen==="past-sets")return djIsTestShown("past");
+ if(screen==="ai-tests")return djIsTestShown("ai");
+ if(screen==="practice")return !!state.practice||djIsTestShown("practice");
+ return true;
+}
+// Stable original form IDs must not change with the displayed, sequential numbers.
+function djGoogleFormVisibilityKey(sourceNumber){return "google_form_"+sourceNumber;}
+function djVisibilityRow(key,label){
+ return '<label class="plan-row"><span>'+esc(label)+'</span><input type="checkbox" data-test-visibility="'+esc(key)+'" '+(appConfig.testVisibility?.[key]!==false?'checked':'')+'> Show</label>';
+}
+function djTestVisibilityOptions(){
+ return '<details id="djVisibilityPanel" class="admin-feature-panel mb-2"><summary>Test visibility · Hide / Show</summary><div class="card"><p class="muted small">Hide a test from students without deleting questions, results, or changing its access level. Admins can always manage all tests.</p>'+djTestModes().map(([key,label])=>djVisibilityRow(key,label)).join('')+'<details class="admin-feature-panel mt-2"><summary>Previous Google Forms</summary><p class="muted small">Choose which individual forms students can see. Original numbers identify the form; students see a continuous list of visible sets.</p>'+PAST_SETS.map(([sourceNumber,name])=>djVisibilityRow(djGoogleFormVisibilityKey(sourceNumber),'Original form '+sourceNumber+' · '+name)).join('')+'</details><button type="button" class="btn btn-primary mt-2" id="djSaveTestVisibility">Save visibility</button><p class="muted small">Individual official sets: open Mock Test Settings. Individual imported AI/past sets: use existing publication controls.</p></div></details>';
+}
+async function djSaveTestVisibility(changes){
+ if(!state.isAdmin||deploymentReadOnly())throw Error("Admin access required.");
+ const actor=state.user?.uid;
+ const valid=new Set([...djTestModes().map(([key])=>key),...ALL_SET_IDS.map(idx=>"set_"+idx),...PAST_SETS.map(([n])=>djGoogleFormVisibilityKey(n))]);
+ const entries=Object.entries(changes);
+ if(entries.some(([key,value])=>!valid.has(key)||typeof value!=="boolean"))throw Error("Invalid visibility setting.");
+ if(!entries.length)return;
+ // Visibility is presentation metadata, not a question-bank or global cache change.
+ // Use the unwrapped transaction to avoid the generic appConfig write wrapper
+ // stripping contentVersions or updating unrelated cache domains.
+ const saved=await firebase_runTransaction(db,async tx=>{
+  if(!state.isAdmin||state.user?.uid!==actor||deploymentReadOnly())throw Error("Admin access required.");
+  const ref=doc(db,"appConfig","main"),snap=await tx.get(ref),current=snap.data()||{};
+  const visibility=djContentVersion("visibility",current);
+  if(entries.every(([key,value])=>(current.testVisibility?.[key]!==false)===value))return {testVisibility:current.testVisibility||{},visibility};
+  const testVisibility={...(current.testVisibility||{}),...changes};
+  tx.set(ref,{testVisibility,contentVersions:{visibility:visibility+1}},{merge:true});
+  return {testVisibility,visibility:visibility+1};
+ });
+ if(!state.isAdmin||state.user?.uid!==actor)return;
+ if(djContentVersion("visibility")<=saved.visibility){
+  appConfig={...appConfig,testVisibility:saved.testVisibility,contentVersions:{...appConfig.contentVersions,visibility:saved.visibility}};
+  clearFastReads("config");void publicCache("main",appConfig);
+ }
+}
+function djBindTestVisibility(){
+ const button=$("djSaveTestVisibility");if(!button)return;
+ button.onclick=async()=>{
+  button.disabled=true;
+  try{
+   const fields=[...$("djVisibilityPanel").querySelectorAll("[data-test-visibility]")];
+   // Save only altered choices, preserving another admin's changes to unrelated sets.
+   const next=Object.fromEntries(fields.filter(el=>el.checked!==el.defaultChecked).map(el=>[el.dataset.testVisibility,el.checked]));
+   await djSaveTestVisibility(next);
+   for(const el of fields){el.checked=appConfig.testVisibility?.[el.dataset.testVisibility]!==false;el.defaultChecked=el.checked;}
+   toast("Test visibility saved","ok");
+  }catch(e){toast(e.message,"err");}finally{button.disabled=false;}
+ };
+}
 function seriesStatus(group) {
   const available = groupSets(group).filter(set => set.isPublished).length;
   return `<span class="home-status home-status-${available ? "live" : "soon"}">${available ? `${available} available` : "Coming Soon"}</span>`;
 }
 const questionCache = new Map();
-const PUBLIC_CACHE_TTL = 5 * 60 * 1000;
+const PUBLIC_CACHE_TTL = 6 * 60 * 60 * 1000;
+const DJ_CONTENT_TTL=PUBLIC_CACHE_TTL;
 
 function publicStore() {
   if (!("indexedDB" in window)) return Promise.resolve(null);
@@ -107,7 +167,7 @@ function publicStore() {
   });
 }
 
-async function publicCache(key, value, ttl=PUBLIC_CACHE_TTL) {
+async function publicCache(key, value, ttl=PUBLIC_CACHE_TTL, includeTime=false) {
   try {
     const store = await publicStore();
     if (!store) return null;
@@ -115,28 +175,42 @@ async function publicCache(key, value, ttl=PUBLIC_CACHE_TTL) {
       const tx = store.transaction("settings", value === undefined ? "readonly" : "readwrite");
       const records = tx.objectStore("settings");
       const request = value === undefined ? records.get(key) : records.put({time:Date.now(), value}, key);
+      const versioned=typeof key==="string"&&/^v7:([^:]+):(\d+):(\d+):(.+)$/.exec(key);
+      if(value!==undefined&&versioned){
+        const cursor=records.openCursor();
+        cursor.onsuccess=()=>{const item=cursor.result;if(!item)return;const old=typeof item.key==="string"&&/^v7:([^:]+):(\d+):(\d+):(.+)$/.exec(item.key);
+          if(old&&old[1]===versioned[1]&&old[4]===versioned[4]&&(Number(old[2])<Number(versioned[2])||old[2]===versioned[2]&&Number(old[3])<Number(versioned[3])))item.delete();item.continue();};
+      }
       tx.oncomplete = () => {
         store.close();
         const record = value === undefined ? request.result : null;
-        resolve(record && Date.now() - record.time < ttl ? record.value : null);
+        resolve(record && Number.isFinite(record.time) && (ttl===Infinity || Date.now() >= record.time && Date.now() - record.time < ttl) ? (includeTime?record:record.value) : null);
       };
       tx.onerror = tx.onabort = () => {store.close(); resolve(null);};
     });
   } catch { return null; }
 }
 
+function djContentVersion(domain, cfg=appConfig) {return Number(cfg?.contentVersions?.[domain])||0;}
+function djContentKey(domain,key){return "v7:"+domain+":"+djDataVersion()+":"+djContentVersion(domain)+":"+key;}
+async function djPersistedRead(domain,key,loader){
+ const scoped=djContentKey(domain,key);
+ return memoRead(scoped,async()=>{const cached=await publicCache(scoped,undefined,Infinity);if(cached!==null)return cached;
+ const value=await loader();if(value!==undefined&&value!==null)await publicCache(scoped,value);else clearFastReads(scoped);return value;},Infinity);
+}
 async function readCatalog(fresh = false) {
-  const next = await memoRead(fresh ? "catalog-server" : "catalog", async () => {
-    if (!fresh) {
-      const cached = await publicCache("catalog:"+djOptimization().version);
+  const key=djContentKey("questions","catalog");
+  const next = await memoRead(fresh ? "catalog-server" : key, async () => {
+    if (!fresh&&!state.isAdmin) {
+      const cached = await publicCache(key,undefined,Infinity);
       if (cached) return cached;
     }
-    const snap = await getDocFromServer(catalogRef());
-    const value = snap.data() || {legacySplit:false, sets:{}};
+    const shared=!fresh&&!state.isAdmin?await djReadSmallSummary("questions","catalog"):null;
+    const value = shared?.catalog || (await getDocFromServer(catalogRef())).data() || {legacySplit:false, sets:{}};
     if (fresh) clearFastReads("catalog");
-    void publicCache("catalog:"+djOptimization().version, value);
+    if(!state.isAdmin)void publicCache(key,djPublicOriginalCatalog(value));
     return value;
-  }, fresh ? 0 : PUBLIC_CACHE_TTL);
+  }, 0);
   catalog = next;
   return next;
 }
@@ -301,14 +375,15 @@ function loadProfileCache(uid) {
 function clearProfileCache() { try { djLocalStorage.removeItem(PROFILE_CACHE_KEY); } catch {} }
 
 let djPlanCacheMemory=null;
-function savePlansCache(plans) {
-  djPlanCacheMemory={ts:Date.now(),cacheVersion:djDataVersion(),plans};
-  try { djLocalStorage.setItem(PLANS_CACHE_KEY, JSON.stringify(djPlanCacheMemory)); } catch {}
+function djPlanStorageKey(){return PLANS_CACHE_KEY+(state.isAdmin?":admin:"+String(state.user?.uid||""):"");}
+function savePlansCache(plans,cacheVersion=djDataVersion(),contentVersion=djContentVersion("plans")) {
+  djPlanCacheMemory={ts:Date.now(),cacheVersion,contentVersion,scope:djPlanStorageKey(),plans};
+  try { djLocalStorage.setItem(djPlanStorageKey(), JSON.stringify(djPlanCacheMemory)); } catch {}
 }
 function loadPlansCache(allowStale=false) {
-  let c=djPlanCacheMemory;
-  try {const persisted=JSON.parse(djLocalStorage.getItem(PLANS_CACHE_KEY)||"null");if(persisted&&(!c||persisted.ts>=c.ts))c=persisted;}catch{}
-  if(!c||!Array.isArray(c.plans)||(Number(c.cacheVersion)||1)!==djDataVersion()||(!allowStale&&Date.now()-c.ts>djCacheMs("plansMinutes")))return null;
+  let c=djPlanCacheMemory?.scope===djPlanStorageKey()?djPlanCacheMemory:null;
+  try {const persisted=JSON.parse(djLocalStorage.getItem(djPlanStorageKey())||"null");if(persisted&&(!c||persisted.ts>=c.ts))c=persisted;}catch{}
+  if(!c||c.scope!==djPlanStorageKey()||!Array.isArray(c.plans)||(Number(c.cacheVersion)||1)!==djDataVersion()||(Number(c.contentVersion)||0)!==djContentVersion("plans"))return null;
   return c.plans;
 }
 
@@ -679,12 +754,20 @@ async function readSetRows(idx, {fresh = false, admin = false} = {}) {
   const meta = setMeta(idx);
   if (!state.isAdmin && securityRateLimited()) throw new Error("Too many question requests. Retry in a minute.");
   if (!admin && (!visibleSet(idx) || !canUseSet(idx))) return [];
+  if(!admin&&!state.isAdmin&&!fresh){
+    const access=meta.group===OCT&&!catalog.legacySplit?"premium":meta.access;
+    const packed=await djReadQuestionPack(meta.group,access);
+    const entry=packed?.original?.[idx];
+    if(entry&&entry.version===Number(meta.version||0)&&Array.isArray(entry.rows))return entry.rows;
+  }
   if (meta.group === OCT && !catalog.legacySplit) {
-    return (await readLegacyBank()).filter(row => row.set === idx);
+    return (await (admin||fresh?readLegacyBank():djPersistedRead("questions","legacy:"+uid,readLegacyBank))).filter(row => row.set === idx);
   }
   if (!meta.version) return [];
-  const key = `${uid}:${idx}:${meta.version}`;
-  if (!fresh && questionCache.has(key)) return questionCache.get(key);
+  const key = `${uid}:${idx}:${meta.version}:${djDataVersion()}:${djContentVersion("questions")}`;
+  if (!fresh&&!admin&&questionCache.has(key)) return questionCache.get(key).rows;
+  const persistedKey=djContentKey("questions","set:"+key);
+  if(!fresh&&!admin){const saved=await publicCache(persistedKey,undefined,Infinity);if(Array.isArray(saved))return saved;}
   return memoRead(`bank:${key}`, async () => {
     securityBankRequest();
     const snapshot = await getDocFromServer(bankRef(idx));
@@ -692,7 +775,8 @@ async function readSetRows(idx, {fresh = false, admin = false} = {}) {
     if (!data || data.version !== meta.version) throw new Error("This set changed. Please try again.");
     if (state.user?.uid !== uid) throw new Error("Please sign in again");
     const rows = rowList(data);
-    questionCache.set(key, rows);
+    questionCache.set(key, {time:Date.now(),rows});
+    if(!fresh&&!admin)await publicCache(persistedKey,rows);
     if (questionCache.size > 8) questionCache.delete(questionCache.keys().next().value);
     return rows;
   }, 0);
@@ -773,12 +857,15 @@ async function loadResults(uid) {
   }
 }
 async function loadPlans() {
+  const cacheVersion=djDataVersion(),contentVersion=djContentVersion("plans");
   try {
+    const summary=!state.isAdmin?await djReadSmallSummary("plans","plans"):null;
+    if(Array.isArray(summary)){savePlansCache(summary,cacheVersion,contentVersion);return summary;}
     const snap = await getDocsFromServer(collection(db, "plans"));
     const plans = [];
     snap.forEach(d => plans.push({ id: d.id, ...d.data() }));
     plans.sort((a, b) => (a.price || 0) - (b.price || 0));
-    savePlansCache(plans);
+    savePlansCache(plans,cacheVersion,contentVersion);
     return plans;
   } catch { return loadPlansCache(true) || []; }
 }
@@ -863,7 +950,7 @@ function clearResult(){djResultInMemory=null;try{djSessionStorage.removeItem(RES
 
 /* ============ RENDER ============ */
 function render() {
-  if(state.screen!=="admin"||adminTab!=="overview")djOverviewVisit=null;
+  if(state.screen!=="admin"||adminTab!=="overview"||!state.isAdmin){djOverviewVisit=null;}
   const root = $("app");
   const s = state.screen;
   syncStartupLoader();
@@ -875,6 +962,10 @@ function render() {
     root.innerHTML = securityBlockedHTML();
     $("securityLogout").onclick = logout;
     return;
+  }
+  if(state.user&&!djTestRouteShown(s)){
+    root.innerHTML=topbarHTML()+'<main class="wrap page-space"><button type="button" class="btn btn-ghost" data-go="tests">← All tests</button><div class="card mt-2"><h3>Test currently hidden</h3><p class="muted">Choose another test to continue practising.</p></div></main>'+bottomNavHTML("tests");
+    postRender();bindFastButtons(root);return;
   }
   let html = "";
 
@@ -916,7 +1007,7 @@ function topbarHTML() {
     <div class="logo" data-go="home">${LOGO_SVG}</div>
     <div class="brand" data-go="home"><h1>Dream Japan</h1><p>JFT MOCK TEST</p></div>
     <button class="user-btn" data-go="profile">${avatar}
-      <span>${esc(p.name || state.user.email)}</span></button>${state.isAdmin?`<button class="btn btn-ghost btn-sm" id="pendingAdminButton">Requests <b id="pendingAdminCount">${state._pendingCount||0}</b></button>`:""}
+      <span>${esc(p.name || state.user.email)}</span></button>${state.isAdmin?`<button class="btn btn-ghost btn-sm" id="pendingAdminButton">Requests <b id="pendingAdminCount">${djPendingBadge()}</b></button>`:""}
   </div></div>`;
 }
 function bottomNavHTML(active) {
@@ -1005,10 +1096,10 @@ function renderHomeScreen() {
     <section class="home-quick-stats dj-hero-stats" aria-label="Your practice overview"><div><span class="home-stat-icon">${homeIcon("layers")}</span><p><strong>${results.length}<small> / ${ALL_SET_IDS.length}</small></strong><span>Sets Completed</span></p></div><div><span class="home-stat-icon">${homeIcon("book")}</span><p><strong>${attempts}</strong><span>Total Attempts</span></p></div><div><span class="home-stat-icon">${homeIcon("trophy")}</span><p><strong>${best === null ? "—" : best + "%"}</strong><span>Best Score</span></p></div><button type="button" class="home-stats-refresh" id="refreshHomeStats" aria-label="Refresh stats" title="Saved stats appear immediately. Refresh to check the cloud.">↻</button></section>
     </header>
     <section class="home-tests" aria-labelledby="homeTestsTitle"><div class="home-section-title"><div><p class="dj-section-kicker">PRACTICE LIBRARY</p><h3 id="homeTestsTitle">Choose your mock test</h3></div></div><div class="home-collections">
-      <button type="button" class="home-series-button" id="upcomingMockButton"><span class="home-collection-icon">${homeIcon("calendar")}</span><span class="home-collection-copy"><strong>December – January Mock Test</strong><small>Latest official-pattern series</small></span><span class="home-collection-end">${seriesStatus(DEC)}<span class="home-collection-arrow">${homeIcon("arrow")}</span></span></button>
-      <button type="button" class="home-series-button" data-go="sets"><span class="home-collection-icon">${homeIcon("book")}</span><span class="home-collection-copy"><strong>October – November Mock Test</strong><small>Full-length practice series</small></span><span class="home-collection-end">${seriesStatus(OCT)}<span class="home-collection-arrow">${homeIcon("arrow")}</span></span></button>
-      <button type="button" class="home-series-button" data-go="past-sets"><span class="home-collection-icon">${homeIcon("layers")}</span><span class="home-collection-copy"><strong>Past Mock Tests</strong></span><span class="home-collection-end"><span class="home-status home-status-library">Explore sets</span><span class="home-collection-arrow">${homeIcon("arrow")}</span></span></button>
-      <button type="button" class="home-series-button" data-open-jft-guide><span class="home-collection-icon">${homeIcon("book")}</span><span class="home-collection-copy"><strong>JFT-Basic Guide Book</strong></span><span class="home-collection-end"><span class="home-status home-status-library">Study guide</span><span class="home-collection-arrow">${homeIcon("arrow")}</span></span></button>
+      ${djIsTestShown(DEC)?`<button type="button" class="home-series-button" id="upcomingMockButton"><span class="home-collection-icon">${homeIcon("calendar")}</span><span class="home-collection-copy"><strong>December – January Mock Test</strong><small>Latest official-pattern series</small></span><span class="home-collection-end">${seriesStatus(DEC)}<span class="home-collection-arrow">${homeIcon("arrow")}</span></span></button>`:""}
+      ${djIsTestShown(OCT)?`<button type="button" class="home-series-button" data-go="sets"><span class="home-collection-icon">${homeIcon("book")}</span><span class="home-collection-copy"><strong>October – November Mock Test</strong><small>Full-length practice series</small></span><span class="home-collection-end">${seriesStatus(OCT)}<span class="home-collection-arrow">${homeIcon("arrow")}</span></span></button>`:""}
+      ${djIsTestShown("past")?`<button type="button" class="home-series-button" data-go="past-sets"><span class="home-collection-icon">${homeIcon("layers")}</span><span class="home-collection-copy"><strong>Past Mock Tests</strong></span><span class="home-collection-end"><span class="home-status home-status-library">Explore sets</span><span class="home-collection-arrow">${homeIcon("arrow")}</span></span></button>`:""}
+      ${djIsTestShown("guide")?`<button type="button" class="home-series-button" data-open-jft-guide><span class="home-collection-icon">${homeIcon("book")}</span><span class="home-collection-copy"><strong>JFT-Basic Guide Book</strong></span><span class="home-collection-end"><span class="home-status home-status-library">Study guide</span><span class="home-collection-arrow">${homeIcon("arrow")}</span></span></button>`:""}
     </div></section>
     <section class="home-progress-cta" aria-labelledby="homeProgressTitle"><div class="home-progress-mark">${homeIcon("chart")}</div><div class="home-progress-copy"><h3 id="homeProgressTitle">Your progress</h3><p>Results, weak areas &amp; tips.</p></div><button type="button" class="home-progress-button" id="homeProgressButton">View progress${homeIcon("arrow")}</button></section>
     <section class="home-toolkit" aria-labelledby="homeToolkitTitle"><div class="home-section-title"><div><h3 id="homeToolkitTitle">Quick access</h3></div>${streak > 0 ? `<span class="home-streak">${streak}-day streak</span>` : ""}</div><div class="home-tools-grid">${[
@@ -1016,7 +1107,7 @@ function renderHomeScreen() {
       ["bookmarks","bookmark","Bookmarks",`${(p.bookmarks || []).length} saved questions`],
       ["leaderboard","trophy","Leaderboard","See how you compare"],
       ["premium","crown","Premium",active ? `${daysLeft(p.premium.expiry)} days remaining` : "Explore premium plans"]
-    ].map(([go,icon,title,description])=>`<button type="button" class="home-tool" data-go="${go}"><span class="home-tool-icon">${homeIcon(icon)}</span><span class="home-tool-copy"><strong>${title}</strong><span>${description}</span></span><span class="home-tool-arrow">${homeIcon("arrow")}</span></button>`).join("")}</div></section>
+    ].filter(([go])=>go!=="practice"||djIsTestShown("practice")).map(([go,icon,title,description])=>`<button type="button" class="home-tool" data-go="${go}"><span class="home-tool-icon">${homeIcon(icon)}</span><span class="home-tool-copy"><strong>${title}</strong><span>${description}</span></span><span class="home-tool-arrow">${homeIcon("arrow")}</span></button>`).join("")}</div></section>
     ${!hasAccess ? `<aside class="home-access"><span class="home-access-icon">${homeIcon("crown")}</span><div><h3>Unlock Premium</h3><p>All mock tests &amp; practice.</p></div><div class="home-access-actions"><button type="button" class="btn btn-prem btn-sm" data-go="premium">View plans${homeIcon("arrow")}</button><button type="button" class="home-text-button" id="reqAccessBtn">Request access</button></div></aside>` : ""}
 
   </main>${bottomNavHTML("home")}</div>`;
@@ -1036,15 +1127,24 @@ const PAST_SETS = [
   [11,"BASU","https://forms.gle/EtRoXF9wNcBYWTLG6"],
   [12,"CHICHI","https://forms.gle/QS72Eu13JQvZPhdm9"]
 ];
-function renderPastSets(){const s=experienceSession,sets=(s?.past||[]).filter(x=>x.isPublished||state.isAdmin);return topbarHTML()+'<main class="wrap past-page"><button class="past-back" data-go="tests">← Tests</button><section class="past-hero"><h2>Past Mock Tests</h2><p>Practise previous mock-test questions.</p></section><section><h3 class="mt-2 mb-2">Mock test sets</h3>'+sets.map(set=>'<button class="set-card" data-past-start="'+esc(set.id)+'"><span class="set-kana">P</span><span class="set-info"><strong>'+esc(set.name)+'</strong><em>'+set.duration+' min</em></span><span class="badge badge-info">'+(set.access==='free'?'Free':'Premium')+'</span></button>').join('')+(!sets.length?'<p class="muted">'+(s?.pastLoaded?'No imported past sets available yet.':s?.pastError||'Loading…')+'</p>':'')+'<button class="btn btn-ghost" id="retryPastList">Refresh sets</button></section><section class="mt-3"><h3>Previous Google Forms</h3>'+(hasPremium()?'<div class="past-password"><p>Form password</p><div class="past-password-value"><code>myreservasi</code><button id="copyPastPassword" type="button">Copy Password</button></div></div><div class="past-grid">'+PAST_SETS.map(([n,name,url])=>'<a class="past-set" href="'+esc(url)+'" target="_blank" rel="noopener noreferrer"><span class="past-set-number">SET '+n+'</span><strong>'+esc(name)+'</strong><span>Open form ↗</span></a>').join('')+'</div><p class="past-note">Sets 8 and 9 are not available yet. Forms open in a new tab.</p>':'<p class="muted">Premium members can open the previous Google Forms.</p><button class="btn btn-prem" data-go="premium">View premium</button>')+'</section></main>'+bottomNavHTML('tests');}
+function renderPastSets(){
+ const s=experienceSession,sets=(s?.past||[]).filter(x=>x.isPublished||state.isAdmin);
+ const forms=PAST_SETS.filter(([sourceNumber])=>djIsTestShown("past")&&djIsTestShown(djGoogleFormVisibilityKey(sourceNumber)));
+ let imported=sets.map(set=>'<button class="set-card" data-past-start="'+esc(set.id)+'"><span class="set-kana">P</span><span class="set-info"><strong>'+esc(set.name)+'</strong><em>'+set.duration+' min</em></span><span class="badge badge-info">'+(set.access==='free'?'Free':'Premium')+'</span></button>').join('');
+ // No misleading placeholder when no imported sets have been published;
+ // retain the pending state, failure text and explicit retry button.
+ if(!sets.length&&!s?.pastLoaded)imported+='<p class="muted">'+esc(s?.pastError||'Loading…')+'</p>';
+ const googleForms=forms.length?'<section class="mt-3"><h3>Previous Google Forms</h3>'+(hasPremium()?'<div class="past-password"><p>Form password</p><div class="past-password-value"><code>myreservasi</code><button id="copyPastPassword" type="button">Copy Password</button></div></div><div class="past-grid">'+forms.map(([,name,url],index)=>'<a class="past-set" href="'+esc(url)+'" target="_blank" rel="noopener noreferrer"><span class="past-set-number">SET '+(index+1)+'</span><strong>'+esc(name)+'</strong><span>Open form ↗</span></a>').join('')+'</div><p class="past-note">Forms open in a new tab.</p>':'<p class="muted">Premium members can open the previous Google Forms.</p><button class="btn btn-prem" data-go="premium">View premium</button>')+'</section>':'';
+ return topbarHTML()+'<main class="wrap past-page"><button class="past-back" data-go="tests">← Tests</button><section class="past-hero"><h2>Past Mock Tests</h2><p>Practise previous mock-test questions.</p></section><section><h3 class="mt-2 mb-2">Mock test sets</h3>'+imported+'<button class="btn btn-ghost" id="retryPastList">Refresh sets</button></section>'+googleForms+'</main>'+bottomNavHTML('tests');
+}
 
 function renderSets() {
   const group = studentGroup();
   return `${topbarHTML()}<div class="wrap" style="padding-top:16px;padding-bottom:80px">
     <button class="btn btn-ghost btn-sm mb-2" data-go="home">← Back</button>
     <h2 class="mb-2">${GROUPS[group].label} Mock Tests</h2>
-    <div class="field"><label for="mockGroup">Mock test group</label><select id="mockGroup" class="input">${groupOptions(group)}</select></div>
-    ${groupSets(group).filter(set=>!set.deleted).map(set => `
+    <div class="field"><label for="mockGroup">Mock test group</label><select id="mockGroup" class="input">${GROUP_IDS.filter(g=>djIsTestShown(g)).map(g=>`<option value="${g}" ${g===group?"selected":""}>${GROUPS[g].label}</option>`).join("")}</select></div>
+    ${groupSets(group).filter(set=>!set.deleted&&djOriginalShown(set.idx)).map(set => `
       <button type="button" class="set-card mock-set-card" data-set="${set.idx-1}">
         <span class="set-kana">${set.kana}</span>
         <span class="set-info">
@@ -1465,7 +1565,7 @@ function renderAdmin() {
   </div>`;
 }
 function adminOverviewHTML() {
-  return `<div class="flex-between mb-2"><h3>Overview</h3><button class="btn btn-ghost btn-sm" id="refreshStats">Refresh stats</button></div>
+  return `<div class="flex-between mb-2"><h3>Overview</h3><button class="btn btn-ghost btn-sm" id="refreshStats">Refresh Data</button></div>
   <div class="grid-2 admin-overview">
     <button class="stat-card" data-stat="statTotal" data-admin-tab="students"><div class="num" id="statTotal">…</div><div class="lbl">Total Students</div></button>
     <button class="stat-card" data-stat="statActive" data-admin-tab="students"><div class="num" id="statActive">…</div><div class="lbl">Active</div></button>
@@ -1473,18 +1573,17 @@ function adminOverviewHTML() {
     <button class="stat-card" data-stat="statPremium" data-admin-tab="students"><div class="num" id="statPremium">…</div><div class="lbl">Premium</div></button>
     <button class="stat-card" data-stat="statPending" data-admin-tab="requests"><div class="num" id="statPending">…</div><div class="lbl">Pending Requests</div></button>
     <button class="stat-card" data-stat="statQuestions" data-admin-tab="questions"><div class="num" id="statQuestions">…</div><div class="lbl">Questions</div></button>
-    <button class="stat-card" data-stat="statOnline" data-admin-tab="students"><div class="num" id="statOnline">…</div><div class="lbl">Online students</div><small>Seen in the last 7 min</small></button>
+    <button class="stat-card" data-stat="statOnline" data-admin-tab="students"><div class="num" id="statOnline">…</div><div class="lbl">Online students</div><small>Seen in last 7 min · <span id="djOnlineChecked">Not refreshed</span></small></button>
     <button class="stat-card" data-stat="statToday" data-admin-tab="students"><div class="num" id="statToday">…</div><div class="lbl">Premium started today</div><small>Nepal time</small></button>
     <button class="stat-card" data-stat="statExpired" data-admin-tab="students"><div class="num" id="statExpired">…</div><div class="lbl">Premium expired</div></button>
     <button class="stat-card" data-admin-tab="reports"><div class="num" id="statReports">…</div><div class="lbl">Open question reports</div></button>
   </div>
-  <p class="muted small">Overview checks all counts from the database on entry or Refresh. No automatic updates while open. <span id="djOverviewChecked"></span></p><p class="muted small" id="statsLoadMessage" role="status" hidden></p>
+  <p class="muted small">Saved counts only. Press Refresh Data for current counts. All statistics, including online students, reflect the last manual refresh. <span id="djOverviewChecked"></span></p><p class="muted small" id="statsLoadMessage" role="status" hidden></p>
   <div class="card mt-2"><h3 class="mb-1">Quick Actions</h3>
     <div class="grid-2">
       <button class="btn btn-primary btn-sm" data-admin-tab="students">Students</button>
       <button class="btn btn-teal btn-sm" data-admin-tab="questions">Questions</button>
       <button class="btn btn-ghost btn-sm" data-admin-tab="requests">Requests</button>
-      <button class="btn btn-ghost btn-sm" id="refreshQBtn">↻ Refresh Q</button>
     </div>
   </div>`;
 }
@@ -1493,7 +1592,7 @@ function adminStudentsHTML() {
     <select class="input mb-2" id="studentFilter"><option value="all">All students</option><option value="active">Active</option><option value="blocked">Blocked</option><option value="premium">Premium</option><option value="expired">Expired premium</option><option value="online">Online recently</option><option value="today">Premium started today</option><option value="free">Free (no current membership)</option><option value="premium-date">Premium start date range</option></select><div id="djStudentDates" hidden><label>Start date (Nepal)<input type="date" class="input" id="djDateFrom"></label><label>End date (inclusive)<input type="date" class="input" id="djDateTo"></label><button class="btn btn-sm btn-ghost" id="djApplyDate">Apply date range</button><button class="btn btn-sm btn-danger" id="djBulkRevoke">Remove active Premium in range</button></div><div class="mock-admin-actions"><button class="btn btn-ghost btn-sm" id="djCsvExport">Download matching email CSV</button><button class="btn btn-ghost btn-sm" id="djGlobalAudit">Admin action history</button></div><div id="studentsList"><p class="muted center" style="padding:24px">Loading…</p></div><div id="studentPaging" class="mock-admin-actions"></div>`;
 }
 function adminRequestsHTML() {
-  return `<div class="flex-between mb-2"><h3>Requests</h3><button id="djRefreshRequests" class="btn btn-ghost btn-sm">Refresh</button></div><div id="requestsList"><p class="muted center" style="padding:24px">Loading…</p></div>`;
+  return `<div class="flex-between mb-2"><h3>Requests</h3><button id="djRefreshRequests" class="btn btn-ghost btn-sm">Refresh Data</button></div><p id="djRequestsChecked" class="muted small" role="status">Not refreshed</p><div id="requestsList"><p class="muted center" style="padding:24px">No saved request list. Press Refresh Data.</p></div>`;
 }
 
 function adminReportsHTML() {
@@ -1511,7 +1610,7 @@ async function loadQuestionReports(cursor) {
   const status = filter.value;
   if (!cursor) list.innerHTML = '<p class="muted center">Loading reports…</p>';
   try {
-    const snapshot = await getDocs(query(collection(db,"questionReports"),where("status","==",status),orderBy("createdAt","desc"),...(cursor?[startAfter(cursor)]:[]),limit(20)));
+    const snapshot = await memoRead("admin-report-page:"+djDataVersion()+":"+status+":"+(cursor?.id||"first"),()=>getDocsFromServer(query(collection(db,"questionReports"),where("status","==",status),orderBy("createdAt","desc"),...(cursor?[startAfter(cursor)]:[]),limit(20))),5*60000);
     if (!list.isConnected || filter.value !== status) return;
     const reports = resultRows(snapshot).sort((a, b) => membershipUntil(b.createdAt) - membershipUntil(a.createdAt));
     const rows = reports.map(report => `<article class="admin-q-item question-report">
@@ -1533,7 +1632,7 @@ async function loadQuestionReports(cursor) {
         await updateDoc(doc(db, "questionReports", button.dataset.resolveReport), {
           status: "resolved", resolvedAt: serverTimestamp()
         });
-        clearFastReads("adminOpenReports","stat:statReports");
+        djInvalidateAdminPages("admin-report-page:");clearFastReads("adminOpenReports");djInvalidateAdminStats(["statReports"]);
         toast("Report resolved", "ok");
         await loadQuestionReports();
       };
@@ -1577,7 +1676,7 @@ function adminSetPicker() {
 }
 
 function adminSettingsHTML() {
-  return `<details id="djMockSettingsPanel" class="admin-feature-panel mb-2">
+  return djTestVisibilityOptions()+`<details id="djMockSettingsPanel" class="admin-feature-panel mb-2">
     <summary>Mock Test Settings</summary><div class="card"><div id="mockSettingsRows"><p class="muted">Open to load Mock Test Settings.</p></div><button id="djRefreshMockSettings" class="btn btn-ghost btn-sm mt-2">Refresh settings</button></div>
   </details>
   <details id="djPastPublicationPanel" class="admin-feature-panel mb-2">
@@ -1590,15 +1689,17 @@ function adminSettingsHTML() {
     <button class="btn btn-ghost btn-sm" id="indexStudents">Build student search index</button></div>
     <p id="studentIndexStatus" class="muted small" role="status"></p>
   </div>
-  <div class="card mb-2"><h3 class="mb-2">Export / Import</h3>
+  <details class="admin-feature-panel mb-2"><summary>Export / Import</summary><div class="card">
     ${adminSetPicker()}
     <button class="btn btn-primary btn-sm mb-2" id="exportBtn">Download selected set</button>
     <label>Questions JSON<textarea id="importText" class="input" placeholder='{"questions": [...]}' rows="4"></textarea></label>
     <button class="btn btn-teal btn-sm mt-2" id="importBtn">Import questions</button>
-  </div>` + enhancedSettings();
+  </div></details>` + enhancedSettings();
 }
 
 function bindMockSettingsPanel(){
+  djBindTestVisibility();
+ djMountPackUpdate();
  const panel=$("djMockSettingsPanel"),target=$("mockSettingsRows");
  if(!panel||!target)return;
  async function load(force=false){
@@ -1686,8 +1787,12 @@ function renderMockSettings() {
       <div><b>Set ${set.number} · ${esc(set.name)}</b><p class="muted small">${set.duration} min · ${set.passMarks}/${set.totalMarks} pass · ${set.access} · ${set.questionCount ?? "—"} questions</p></div>
       <span class="badge ${set.isPublished ? "badge-success" : "badge-muted"}">${set.isPublished ? "Published" : "Unpublished"}</span>
       <button class="btn btn-ghost btn-sm" data-edit-set="${set.idx}">Edit</button><button class="btn btn-danger btn-sm" data-delete-official="${set.idx}" ${group===OCT&&!catalog.legacySplit?"disabled":""}>Delete set</button>
+      <button type="button" class="btn btn-ghost btn-sm" data-hide-set="${set.idx}">${appConfig.testVisibility?.["set_"+set.idx]===false?"Show set":"Hide set"}</button>
       <button class="btn btn-primary btn-sm" data-publish-set="${set.idx}" ${group===OCT&&!catalog.legacySplit?"disabled":""}>${set.isPublished?"Unpublish":"Publish"}</button>
     </div>`).join("")}</section>`).join("");
+  target.querySelectorAll("[data-hide-set]").forEach(button=>button.onclick=async()=>{
+    button.disabled=true;try{const key="set_"+Number(button.dataset.hideSet);await djSaveTestVisibility({[key]:appConfig.testVisibility?.[key]===false});renderMockSettings();toast("Set visibility saved","ok");}catch(error){toast(error.message,"err");}finally{button.disabled=false;}
+  });
   target.querySelectorAll("[data-edit-set]").forEach(button => button.onclick = () => editSetSettings(+button.dataset.editSet));
   target.querySelectorAll("[data-publish-set]").forEach(button => button.onclick = async () => {
     try {
@@ -1732,7 +1837,7 @@ function cachedCatalog(next) {
   clearFastReads("catalog","catalog-server","admin-catalog");
   loadedViews.delete(`${state.user?.uid}:catalog`);
   for (const key of fastReads.keys()) if (key.includes(":stat:statQuestions")) fastReads.delete(key);
-  void publicCache("catalog", next);
+  void publicCache(djContentKey("questions","catalog"), next);
   questionCache.clear();
 }
 
@@ -1784,7 +1889,7 @@ function postRender() {
   });
   if($("copyPastPassword")) $("copyPastPassword").onclick=async()=>{try{await navigator.clipboard.writeText("myreservasi");toast("Password copied","ok");}catch(e){const el=document.createElement("textarea");el.value="myreservasi";document.body.append(el);el.select();const ok=document.execCommand("copy");el.remove();toast(ok?"Password copied":"Please copy the password manually",ok?"ok":"err");}};
   if($("retryCloud"))$("retryCloud").onclick=async()=>{const r=loadResult();if(!r)return;try{await saveResultToDb(r);render();toast("Saved to cloud","ok");}catch(e){toast(e.message,"err");}};
-  if($("pendingAdminButton"))$("pendingAdminButton").onclick=()=>{adminTab="requests";if(djOptimization().requestMode==="fresh")clearFastReads("adminRequests");navigate("admin");};
+  if($("pendingAdminButton"))$("pendingAdminButton").onclick=()=>{adminTab="requests";navigate("admin");};
   if($("retryContent"))$("retryContent").onclick=()=>loadDataInBackground();
   document.querySelectorAll("[data-go]").forEach(el => {
     el.onclick = () => navigate(el.dataset.go);
@@ -1793,7 +1898,7 @@ function postRender() {
     el.onclick = () => navigate(el.dataset.nav);
   });
   document.querySelectorAll("[data-admin-tab]").forEach(el => {
-    el.onclick = () => { if(el.dataset.adminTab==="overview")djOverviewVisit=null;if(el.dataset.adminTab==="requests"&&djOptimization().requestMode==="fresh")clearFastReads("adminRequests"); adminTab = el.dataset.adminTab; state._studentSearch="";state._studentDraft="";state._studentPage=0;state._studentAll=false;state._studentFilter=({statActive:"active",statBlocked:"blocked",statPremium:"premium",statOnline:"online",statToday:"today",statExpired:"expired"})[el.dataset.stat]||"all"; render(); if($("studentFilter")) $("studentFilter").value=state._studentFilter; };
+    el.onclick = () => { if(el.dataset.adminTab==="overview")djOverviewVisit=null;adminTab = el.dataset.adminTab; state._studentSearch="";state._studentDraft="";state._studentPage=0;state._studentAll=false;state._studentFilter=({statActive:"active",statBlocked:"blocked",statPremium:"premium",statOnline:"online",statToday:"today",statExpired:"expired"})[el.dataset.stat]||"all"; render(); if($("studentFilter")) $("studentFilter").value=state._studentFilter; };
   });
   document.querySelectorAll("[data-review]").forEach(el => {
     el.onclick = () => openResultReview(el.dataset.review);
@@ -1912,6 +2017,7 @@ if ($("mockGroup")) $("mockGroup").onchange = e => navigate("sets", {group:e.tar
 
 /* ============ EXAM ENGINE ============ */
 async function beginExam(setIdx, force = false) {
+  if(!djOriginalShown(setIdx+1))return toast("This test is currently hidden.","warn");
   return onceJob("beginExam", async () => {
     const idx = setIdx + 1;
     const uid = requireSession();
@@ -2603,6 +2709,7 @@ function beginAudio(playback) {
 
 /* ============ PRACTICE ============ */
 async function startPractice(sectionKey) {
+ if(!djIsTestShown("practice"))return toast("Section practice is currently hidden.","warn");
  if (!SECTIONS.some(s=>s.key===sectionKey)) return;
  return onceJob("practice-pool",async()=>{
   const uid=requireSession();showPreparing("Section practice","Preparing 50 different questions…");
@@ -2727,8 +2834,6 @@ function bindAdminTab() {
   if (adminTab === "overview") {
     loadStats();
     $("refreshStats").onclick = () => loadStats(true);
-    const rb = $("refreshQBtn");
-    if (rb) rb.onclick = refreshQuestions;
   }
   if (adminTab === "students") {
 const search = $("studentSearch");
@@ -2748,7 +2853,7 @@ const search = $("studentSearch");
   if (adminTab === "requests") loadRequests();
   if (adminTab === "reports") {
     $("reportFilter").onchange = () => loadQuestionReports();
-    $("refreshReports").onclick = () => loadQuestionReports();
+    $("refreshReports").onclick = () => {djInvalidateAdminPages("admin-report-page:");djInvalidateAdminPages("admin-extra-report:");$("extraReportList")?.closest("section")?.remove();void mountExtraReports();return loadQuestionReports();};
     loadQuestionReports();
   }
   if (adminTab === "questions") {
@@ -2763,7 +2868,7 @@ const search = $("studentSearch");
     $("applyQuestionFilters").onclick=loadQs;clearQuestionFilterResults();
   }
   if (adminTab === "settings") {
-    $("saveConfig").onclick=async()=>{try{appConfig={...appConfig,esewaNumber:$("cfgEsewa").value.trim(),whatsappNumber:$("cfgWhatsapp").value.trim(),qrPath:$("cfgQR").value.trim(),installPromptEnabled:$("cfgInstall").checked};await setDoc(doc(db,"appConfig","main"),appConfig,{merge:true});clearFastReads("config");void publicCache("main",appConfig);toast("Settings saved","ok");}catch(e){toast(e.message,"err");}};
+    $("saveConfig").onclick=async()=>{try{appConfig={...appConfig,esewaNumber:$("cfgEsewa").value.trim(),whatsappNumber:$("cfgWhatsapp").value.trim(),qrPath:$("cfgQR").value.trim(),installPromptEnabled:$("cfgInstall").checked};await setDoc(doc(db,"appConfig","main"),{esewaNumber:appConfig.esewaNumber,whatsappNumber:appConfig.whatsappNumber,qrPath:appConfig.qrPath,installPromptEnabled:appConfig.installPromptEnabled},{merge:true});clearFastReads("config");void publicCache("main",appConfig);toast("Settings saved","ok");}catch(e){toast(e.message,"err");}};
     $("djSaveRenewal").onclick=async()=>{try{if(!state.isAdmin)throw Error("Admin required");const raw=$("djRenewalPercent").value,pct=Number(raw);if(raw===""||!Number.isInteger(pct)||pct<0||pct>100)throw Error("Enter a whole percentage from 0 to 100.");const offer={renewalEnabled:$("djRenewalOn").checked,renewalPercent:pct,renewalCondition:$("djRenewalCondition").value,renewalBegins:$("djRenewalBegin").value,renewalEnds:$("djRenewalEnd").value};if(offer.renewalBegins&&offer.renewalEnds&&offer.renewalBegins>offer.renewalEnds)throw Error("Offer end must be on or after start.");if(!await confirmAction("Save this renewal offer for future verified purchases?"))return;const batch=writeBatch(db);batch.set(doc(db,"appConfig","main"),offer,{merge:true});batch.set(doc(collection(db,"adminAuditLogs")),{admin:requireSession(),action:"renewalOfferSettings",offer,createdAt:serverTimestamp()});await batch.commit();djInvalidateAuditPages();appConfig={...appConfig,...offer};clearFastReads("config");void publicCache("main",appConfig);toast("Renewal offer saved","ok");}catch(e){toast(e.message,"err");}};
     $("djViewRenewalOffer").onclick=()=>djViewSavedRenewalOffer();
     $("addPlan").onclick=()=>editPlan();
@@ -2786,6 +2891,7 @@ const studentCountQueries = {
 let studentQueryEpoch = 0;
 let studentLoadToken = 0;
 let studentQueryClock = Date.now();
+let djStudentOnlinePageClock=0;
 
 function studentSearchText(user) {
   return [user.name,user.email,user.note,user.premium?.note].join(" ").normalize("NFKC").toLowerCase();
@@ -2831,62 +2937,91 @@ function studentConstraints(filter, now) {
   return {constraints,sort};
 }
 
-const DJ_ADMIN_DYNAMIC_STATS=new Set(["statPremium","statOnline","statToday","statExpired","statPending"]);
-const djAdminStatKey=(uid,id)=>"dj_admin_stat_"+uid+"_"+id;
-function djCachedAdminStat(uid,id,ttl){
- try{const e=JSON.parse(djLocalStorage.getItem(djAdminStatKey(uid,id))||"null");return e&&Number.isFinite(e.at)&&Date.now()-e.at<ttl&&["number","string"].includes(typeof e.value)?e:null;}catch{return null;}
+function djAdminOnlineInterval(){return djCacheMs("onlineMinutes");}
+const djAdminOnlineDisplays=new Map(); // display snapshot only; never persisted or used to authorize anything
+function djResetAdminOnline(){djAdminOnlineDisplays.clear();djOverviewMemory.clear();djOverviewJobs.clear();djRequestMemory.clear();djRequestJobs.clear();djRequestRevisions.clear();}
+function djAdminOnlineRead(kind,loader){
+ const uid=state.user?.uid;if(!uid||!state.isAdmin)return Promise.reject(Error("Admin required"));
+ const key=uid+":"+kind,old=djAdminOnlineDisplays.get(key);
+ if(old&&(old.pending||Date.now()-old.requestedAt<djAdminOnlineInterval()))return old.promise;
+ const entry={pending:true,requestedAt:Date.now(),checkedAt:0,promise:null};
+ entry.promise=Promise.resolve().then(loader).then(value=>{
+   entry.pending=false;entry.checkedAt=Date.now();return {value,checkedAt:entry.checkedAt};
+ },error=>{entry.pending=false;throw error;});
+ djAdminOnlineDisplays.set(key,entry);return entry.promise;
 }
-function djSaveAdminStat(uid,id,value){
- try{djLocalStorage.setItem(djAdminStatKey(uid,id),JSON.stringify({at:Date.now(),value}));}catch{}
+function djInvalidateAdminStats(ids){
+ if(!state.isAdmin||!state.user)return;
+ for(const id of ids)clearFastReads("stat:"+id); // Never delete the manually refreshed display snapshot.
 }
-function djAdminMetricTTL(id){return djOptimization().overviewMode==="cache"?djCacheMs("overviewMinutes"):DJ_ADMIN_DYNAMIC_STATS.has(id)?60000:3600000;}
-async function djAdminMetric(uid,id,load,force=false){
- const ttl=djAdminMetricTTL(id),cached=djCachedAdminStat(uid,id,ttl);
- if(cached&&!force)return cached.value;
- if(force)clearFastReads("stat:"+id);
- return memoRead("stat:"+id,async()=>{const value=await load();if(state.user?.uid===uid&&state.isAdmin)djSaveAdminStat(uid,id,value);return value;},ttl);
+function djInvalidateAdminPages(prefix){
+ const scope=readScope(prefix);for(const key of [...fastReads.keys()])if(key.startsWith(scope))fastReads.delete(key);
+}
+const djOverviewMemory=new Map(),djOverviewJobs=new Map();
+const djOverviewKey=uid=>"dj_manual_overview_v1_"+uid;
+const djOverviewIds=()=>[...Object.keys(studentCountQueries),"statPending","statReports","statQuestions"];
+function djReadOverviewSnapshot(uid){
+ if(!uid||!state.isAdmin||state.user?.uid!==uid)return null;
+ let entry=djOverviewMemory.get(uid);
+ try{const disk=JSON.parse(djLocalStorage.getItem(djOverviewKey(uid))||"null");if(disk?.uid===uid&&Number.isFinite(disk.at)&&(!entry||disk.updatedAt>entry.updatedAt))entry=disk;}catch{}
+ if(!entry||entry.uid!==uid||!Number.isFinite(entry.at)||entry.at>Date.now()||!entry.values||typeof entry.values!=="object")return null;
+ const values={};for(const id of djOverviewIds()){const v=entry.values[id];if(typeof v==="number"&&Number.isFinite(v)&&v>=0||id==="statQuestions"&&typeof v==="string")values[id]=v;}
+ return {...entry,values};
+}
+function djSaveOverviewSnapshot(uid,entry){
+ if(!state.isAdmin||state.user?.uid!==uid)return;
+ const saved={...entry,uid,updatedAt:Date.now()};djOverviewMemory.set(uid,saved);
+ try{djLocalStorage.setItem(djOverviewKey(uid),JSON.stringify(saved));}catch{}
+}
+function djPendingBadge(){
+ const v=djReadOverviewSnapshot(state.user?.uid)?.values.statPending;
+ return Number.isFinite(v)?String(v):"—";
 }
 function djInvalidateMembershipCounts(){
- if(!state.isAdmin)return;const uid=state.user.uid;
- for(const id of ["statPremium","statToday","statExpired"]){clearFastReads("stat:"+id);try{djLocalStorage.removeItem(djAdminStatKey(uid,id));}catch{}}
+ if(!state.isAdmin)return;
+ djInvalidateAdminStats(["statPremium","statToday","statExpired","statActive","statBlocked"]);
 }
 var djOverviewVisit=null;
-function djPaintPending(value){state._pendingCount=value;if($("pendingAdminCount"))$("pendingAdminCount").textContent=String(value);if($("statPending"))$("statPending").textContent=String(value);}
 function djPaintOverview(visit){
  if(djOverviewVisit!==visit||state.user?.uid!==visit.uid||state.screen!=="admin"||adminTab!=="overview"||!state.isAdmin)return;
- for(const [id,value] of Object.entries(visit.values)){if(id==="statPending")djPaintPending(value);else if($(id))$(id).textContent=String(value);}
- if($("djOverviewChecked"))$("djOverviewChecked").textContent=visit.at?"Last checked: "+new Date(visit.at).toLocaleTimeString():"Checking…";
- if($("refreshStats"))$("refreshStats").disabled=visit.pending;
- if(visit.failed&&$("statsLoadMessage")){$("statsLoadMessage").hidden=false;$("statsLoadMessage").textContent="Some counts are unavailable. Check indexes or Refresh stats.";}
+ for(const id of djOverviewIds())if($(id))$(id).textContent=String(visit.values[id]??"—");
+ if($("pendingAdminCount"))$("pendingAdminCount").textContent=String(visit.values.statPending??"—");
+ if($("djOverviewChecked"))$("djOverviewChecked").textContent=visit.at?"Last manual refresh: "+new Date(visit.at).toLocaleString():"Not refreshed";
+ if($("djOnlineChecked"))$("djOnlineChecked").textContent=visit.onlineAt?"Checked "+new Date(visit.onlineAt).toLocaleString():"Not refreshed";
+ if($("refreshStats"))$("refreshStats").disabled=!!visit.pending;
+ const message=$("statsLoadMessage");if(message){message.hidden=!(visit.pending||!visit.at||visit.failed);message.textContent=visit.pending?"Refreshing…":visit.failed?"Some counts could not be refreshed. Previously saved counts are retained. Press Refresh Data to retry.":!visit.at?"No saved overview yet. Press Refresh Data.":"";}
+}
+async function djReadQuestionCount(){
+ // Metadata alone supplies question totals, not any question-bank read.
+ const meta=await readCatalog(true),known=ALL_SET_IDS.reduce((total,idx)=>total+(Number(meta?.sets?.[setKey(idx)]?.questionCount)||0),0);
+ return meta?.legacySplit?known:String(known)+" + legacy";
 }
 async function loadStats(force=false) {
-  const container = $("statsLoadMessage");
-  if (!container||!state.isAdmin) return;
-  const uid=state.user.uid,now = Date.now();
-  if(djOverviewVisit?.uid===uid&&(!force||djOverviewVisit.pending)){djPaintOverview(djOverviewVisit);return djOverviewVisit.promise;}
-  const visit=djOverviewVisit={uid,values:{},pending:true,at:0,failed:false,promise:null};
+ if(!$("statsLoadMessage")||!state.isAdmin||!state.user||state.screen!=="admin"||adminTab!=="overview")return;
+ const uid=state.user.uid,existing=djOverviewJobs.get(uid),saved=djReadOverviewSnapshot(uid);
+ if(existing){djOverviewVisit=existing;djPaintOverview(existing);return existing.promise;}
+ const visit=djOverviewVisit={uid,values:{...(saved?.values||{})},at:saved?.at||0,onlineAt:saved?.onlineAt||0,failed:!!saved?.failed,pending:false};
+ djPaintOverview(visit);
+ // No network call on first entry, navigation, session resume, cache expiry or version change.
+ if(!force)return;
+ const generation=authGeneration,now=Date.now();
+ visit.pending=true;visit.failed=false;djOverviewJobs.set(uid,visit);djPaintOverview(visit);
+ const counts=Object.entries(studentCountQueries).map(([id,filter])=>[id,()=>getCountFromServer(query(collection(db,"users"),...studentConstraints(filter,now).constraints,...(filter==="premium"?[where("status","==","active")]:[]))).then(x=>x.data().count)]);
+ counts.push(["statPending",()=>getCountFromServer(query(collection(db,"accessRequests"),where("status","==","pending"))).then(x=>x.data().count)],["statReports",()=>getCountFromServer(query(collection(db,"questionReports"),where("status","==","open"))).then(x=>x.data().count)],["statQuestions",djReadQuestionCount]);
+ visit.promise=Promise.allSettled(counts.map(async ([id,load])=>[id,await load()])).then(results=>{
+  if(authGeneration!==generation||!state.isAdmin||state.user?.uid!==uid)return;
+  for(const r of results){if(r.status==="fulfilled"){const [id,value]=r.value;visit.values[id]=value;if(id==="statOnline")visit.onlineAt=Date.now();}}
+  if(results.some(r=>r.status==="fulfilled"))visit.at=Date.now();
+  visit.failed=results.some(r=>r.status==="rejected");visit.pending=false;
+  djSaveOverviewSnapshot(uid,{values:visit.values,at:visit.at,onlineAt:visit.onlineAt,failed:visit.failed});
+  if($("pendingAdminCount"))$("pendingAdminCount").textContent=djPendingBadge();
   djPaintOverview(visit);
-  const counts = Object.entries(studentCountQueries).map(([id,filter]) => [
-    id, () => getCountFromServer(query(collection(db,"users"),...studentConstraints(filter,now).constraints,...(filter==="premium"?[where("status","==","active")]:[]))).then(s => s.data().count)
-  ]);
-  counts.push(
-    ["statPending",()=>getCountFromServer(query(collection(db,"accessRequests"),where("status","==","pending"))).then(s=>s.data().count)],
-    ["statReports",() => getCountFromServer(query(collection(db,"questionReports"),where("status","==","open"))).then(s => s.data().count)],
-    ["statQuestions",async () => {
-      // Overview only needs counts. Never read question-bank documents here.
-      const meta=await readCatalog(true); // explicit Overview entry/Refresh; metadata only, not the question bank
-      const known=ALL_SET_IDS.reduce((total,idx)=>total+(Number(meta?.sets?.[setKey(idx)]?.questionCount)||0),0);
-      return meta?.legacySplit ? known : `${known} + legacy`;
-    }]
-  );
-  visit.promise=Promise.allSettled(counts.map(async ([id,load]) => {
-    // Every deliberate visit or Refresh gets all counts once and saves the snapshot.
-    // Never read full question banks or run while the page is idle.
-    const value=await djAdminMetric(uid,id,load,force||djOptimization().overviewMode==="fresh");
-    visit.values[id]=value;djPaintOverview(visit);
-  })).then(status=>{visit.pending=false;visit.at=Date.now();visit.failed=status.some(r=>r.status==="rejected");djPaintOverview(visit);});
-  return visit.promise;
+ }).finally(()=>{if(djOverviewJobs.get(uid)===visit)djOverviewJobs.delete(uid);});
+ return visit.promise;
 }
+document.addEventListener("visibilitychange",()=>{
+ if(document.visibilityState==="visible"&&state.isAdmin&&state.screen==="admin"&&adminTab==="security")void securityAdminPanel?.checkPresence?.();
+});
 
 function clearStudentPages() {
   studentQueryEpoch++;
@@ -2899,11 +3034,12 @@ async function loadStudents() {
   if (!list || !paging) return;
   const token = ++studentLoadToken;
   const filter = $("studentFilter").value;
+  if(filter==="online"&&Date.now()-djStudentOnlinePageClock>=djAdminOnlineInterval()){djStudentOnlinePageClock=Date.now();clearStudentPages();state._studentPage=0;}
   const term = String(state._studentSearch||"").trim().normalize("NFKC").toLowerCase();
   const expanded = state._studentAll || filter !== "all" || !!term;
   const page = expanded ? state._studentPage || 0 : 0;
   const perPage = expanded ? 20 : 5;
-  let constraints,sort;try{({constraints,sort}=studentConstraints(filter, studentQueryClock));}catch(e){list.textContent=e.message;return;}
+  let constraints,sort;try{({constraints,sort}=studentConstraints(filter, filter==="online"?djStudentOnlinePageClock:studentQueryClock));}catch(e){list.textContent=e.message;return;}
   if (term) constraints.push(where("searchGrams","array-contains",Array.from(term).slice(0,3).join("")));
   const epoch = studentQueryEpoch;
   const key = number => `students-page:${epoch}:${filter}:${perPage}:${term}:${number}`;
@@ -2918,11 +3054,11 @@ const latest = !page && state._studentAll && filter==="all" && !term ?
       const preview = latest ? (await latest).docs : [];
       if (latest && preview.length < 5) return {docs:preview,size:preview.length};
       const anchor = cursor || preview.at(-1);
-      const result = await getDocs(query(collection(db,"users"),...constraints,
+      const result = await (filter==="online"?getDocsFromServer:getDocs)(query(collection(db,"users"),...constraints,
         orderBy(sort,"desc"),...(anchor ? [startAfter(anchor)] : []),limit(perPage-preview.length)));
       const docs = [...preview,...result.docs];
       return {docs,size:docs.length};
-    },djCacheMs("studentsMinutes"));
+    },filter==="online"?djAdminOnlineInterval():djCacheMs("studentsMinutes"));
     if (token !== studentLoadToken || !list.isConnected) return;
     const students = snap.docs.map(entry => ({...entry.data(),uid:entry.id}));
     state._allStudents = students.filter(student => !term || studentSearchText(student).includes(term));
@@ -2998,32 +3134,45 @@ function filterStudents(applySearch=false) {
   if(applySearch)state._studentSearch = $("studentSearch").value;
   state._studentFilter = $("studentFilter").value;
   state._studentPage = 0;
-  if (Date.now()-studentQueryClock > djCacheMs("studentsMinutes")) clearStudentPages();
+  if (state._studentFilter!=="online"&&Date.now()-studentQueryClock > djCacheMs("studentsMinutes")) clearStudentPages();
   return loadStudents();
 }
+setInterval(()=>{if(state.isAdmin&&state.screen==="admin"&&adminTab==="students"&&state._studentFilter==="online"&&document.visibilityState==="visible"&&Date.now()-djStudentOnlinePageClock>=djAdminOnlineInterval())void loadStudents();},30000);
 function djInvalidateRequestPages(){
- for(const key of [...fastReads.keys()])if(key===readScope("adminRequests")||key.startsWith(readScope("requests-after:")))fastReads.delete(key);
+ djInvalidateAdminPages("adminRequests");djInvalidateAdminPages("requests-after:");djInvalidateAdminStats(["statPending"]);
 }
-function djPaintRequestDecision(rid,status){
- const row=[...document.querySelectorAll("[data-dj-request-id]")].find(el=>el.dataset.djRequestId===rid);
- if(!row)return;
- const badge=row.querySelector(".badge");if(badge){badge.textContent=status;badge.className="badge badge-"+(status==="approved"?"success":"danger");}
- row.querySelector(".actions")?.remove();
- if(status==="approved")row.insertAdjacentHTML("beforeend",'<p class="muted small">Approved · Manage Premium in Students.</p>');
-}
-const DJ_REQUEST_TTL=5*60*1000, DJ_REQUEST_HISTORY_TTL=60*60*1000;
 const DJ_REQUEST_LATEST_LIMIT=5,DJ_REQUEST_HISTORY_LIMIT=10;
-async function loadRequests(cursor) {
-  const list = $("requestsList");
-  if (!list||!state.isAdmin) return;
-  const refresh=$("djRefreshRequests");if(refresh&&!refresh.onclick){refresh.onclick=()=>{clearFastReads("adminRequests");return loadRequests();};bindFastButtons(refresh.parentElement);}
-  try {
-    const snap = await memoRead(cursor ? `requests-after:${cursor.id}` : "adminRequests",()=>getDocsFromServer(query(collection(db,"accessRequests"),orderBy("createdAt","desc"),...(cursor?[startAfter(cursor)]:[]),limit(cursor?DJ_REQUEST_HISTORY_LIMIT:DJ_REQUEST_LATEST_LIMIT))),cursor?djCacheMs("requestHistoryMinutes"):djCacheMs("requestMinutes"));
-    if (!list.isConnected) return;
-    const reqs = [],seen=cursor?new Set([...list.querySelectorAll("[data-dj-request-id]")].map(el=>el.dataset.djRequestId)):new Set();
-    snap.forEach(d => {if(!seen.has(d.id))reqs.push({ ...d.data(),id:d.id });});
-    if (!reqs.length && !cursor) { list.innerHTML = `<p class="muted center" style="padding:24px">No requests yet.</p>`; return; }
-    const rows = reqs.map(r => `
+const djRequestMemory=new Map(),djRequestJobs=new Map(),djRequestRevisions=new Map();
+const djRequestKey=uid=>"dj_manual_requests_v1_"+uid;
+function djReadRequestSnapshot(uid){
+ if(!uid||!state.isAdmin||state.user?.uid!==uid)return null;
+ let saved=djRequestMemory.get(uid);
+ try{const disk=JSON.parse(djLocalStorage.getItem(djRequestKey(uid))||"null");if(disk?.uid===uid&&Number.isFinite(disk.at)&&(!saved||disk.updatedAt>saved.updatedAt))saved=disk;}catch{}
+ return saved?.uid===uid&&Number.isFinite(saved.at)&&saved.at<=Date.now()&&Array.isArray(saved.rows)?saved:null;
+}
+function djSaveRequestSnapshot(uid,snapshot){
+ if(!state.isAdmin||state.user?.uid!==uid)return;
+ const saved={...snapshot,uid,updatedAt:Date.now()};djRequestMemory.set(uid,saved);
+ try{djLocalStorage.setItem(djRequestKey(uid),JSON.stringify(saved));}catch{}
+}
+function djRequestDisplayRow(d){
+ const r=d.data(),t=r.createdAt;return {id:d.id,uid:String(r.uid||""),name:String(r.name||""),email:String(r.email||""),type:String(r.type||""),planId:String(r.planId||""),planName:String(r.planName||""),days:Number(r.days)||0,planPrice:Number(r.planPrice)||0,paymentRef:String(r.paymentRef||""),status:String(r.status||""),activationStatus:String(r.activationStatus||""),createdAt:t?.toMillis?t.toMillis():membershipUntil(t),cursor:t&&Number.isInteger(t.seconds)&&Number.isInteger(t.nanoseconds)?{seconds:t.seconds,nanoseconds:t.nanoseconds}:null};
+}
+function djPaintRequestDecision(rid,status,activationStatus){
+ if(!state.isAdmin||!state.user)return;const uid=state.user.uid;
+ djRequestRevisions.set(uid,(djRequestRevisions.get(uid)||0)+1);
+ const saved=djReadRequestSnapshot(uid);
+ if(saved){djSaveRequestSnapshot(uid,{...saved,rows:saved.rows.map(r=>r.id===rid?{...r,status,activationStatus:activationStatus||r.activationStatus}:r)});}
+ // Transactions validate the current Firestore request; cached data is display-only.
+ if(state.screen==="admin"&&adminTab==="requests")void loadRequests();
+}
+function djRenderRequests(saved,pending=false,error=""){
+ const list=$("requestsList"),refresh=$("djRefreshRequests"),checked=$("djRequestsChecked");
+ if(!list||!state.isAdmin||state.screen!=="admin"||adminTab!=="requests")return;
+ if(refresh){refresh.disabled=pending;refresh.onclick=()=>loadRequests(null,true);bindFastButtons(refresh.parentElement);}
+ if(checked)checked.textContent=error||(pending?"Refreshing…":saved?"Last refreshed: "+new Date(saved.at).toLocaleString():"No saved list. Press Refresh Data.");
+ if(!saved){list.innerHTML='<p class="muted center" style="padding:24px">No saved request list. Press Refresh Data.</p>';return;}
+ const rows=saved.rows.map(r=>`
       <div class="admin-q-item" data-dj-request-id="${esc(r.id)}">
         <div class="flex-between mb-1">
           <div><h4>${esc(r.name || r.email || r.uid)}</h4>
@@ -3031,25 +3180,38 @@ async function loadRequests(cursor) {
           <span class="badge badge-${r.status === "pending" ? "warn" : r.status === "approved" ? "success" : "danger"}">${esc(r.status)}</span>
         </div>
         <p class="muted small">${esc(r.email||"")} · ${Number(r.days||0)} days · NPR ${Number(r.planPrice||0)}</p><p class="muted small">Transaction: ${esc(r.paymentRef||"Legacy request")}</p>${r.status === "approved" && r.activationStatus === "pending" ? '<p class="muted small">Approved · Manage Premium in Students.</p>' : ""}${r.status === "pending" ? `<div class="actions">
-          <button class="preview" data-ract="approve" data-rid="${r.id}" data-uid="${r.uid}" data-type="${esc(r.type)}" data-plan="${esc(r.planId||"")}">Approve</button>
-          <button class="del" data-ract="reject" data-rid="${r.id}">Reject</button>
+          <button class="preview" data-ract="approve" data-rid="${esc(r.id)}" data-uid="${esc(r.uid)}" data-type="${esc(r.type)}" data-plan="${esc(r.planId||"")}" ${pending?"disabled":""}>Approve</button>
+          <button class="del" data-ract="reject" data-rid="${esc(r.id)}" ${pending?"disabled":""}>Reject</button>
         </div>` : ""}
       </div>`).join("");
-    $("moreRequests")?.remove();
-    if (cursor) list.insertAdjacentHTML("beforeend",rows); else list.innerHTML=rows;
-    if (snap.size===(cursor?DJ_REQUEST_HISTORY_LIMIT:DJ_REQUEST_LATEST_LIMIT)) {
-      list.insertAdjacentHTML("beforeend", '<button class="btn btn-ghost mt-2" id="moreRequests">Load more requests</button>');
-      $("moreRequests").onclick = () => loadRequests(snap.docs.at(-1));
-    }
-    list.querySelectorAll("[data-ract]").forEach(b => {
-      b.onclick = () => {
-        if (b.dataset.ract === "approve") return approveRequest(b.dataset.rid, b.dataset.uid, b.dataset.type, b.dataset.plan);
-        else return rejectRequest(b.dataset.rid);
-      };
-    });
-  } catch (e) { list.innerHTML = `<p class="muted" style="color:var(--red)">${esc(e.message)}</p>`; }
-  bindFastButtons(list);
+ list.innerHTML=rows||'<p class="muted center" style="padding:24px">No requests at the last refresh.</p>';
+ if(saved.more&&saved.cursor){list.insertAdjacentHTML("beforeend",'<button class="btn btn-ghost mt-2" id="moreRequests">Load more requests</button>');const b=$("moreRequests");b.disabled=pending;b.onclick=()=>loadRequests(saved.cursor,true);}
+ list.querySelectorAll("[data-ract]").forEach(b=>{b.onclick=()=>b.dataset.ract==="approve"?approveRequest(b.dataset.rid,b.dataset.uid,b.dataset.type,b.dataset.plan):rejectRequest(b.dataset.rid);});
+ bindFastButtons(list);
 }
+async function loadRequests(cursor=null,force=false){
+ if(!$("requestsList")||!state.isAdmin||!state.user||state.screen!=="admin"||adminTab!=="requests")return;
+ const uid=state.user.uid,saved=djReadRequestSnapshot(uid),pending=djRequestJobs.get(uid);
+ if(pending){djRenderRequests(saved,true);return pending;}
+ djRenderRequests(saved,force);
+ if(!force)return; // Entry and cached history never auto-query.
+ const generation=authGeneration,revision=djRequestRevisions.get(uid)||0;
+ const job=(async()=>{
+  try{
+   const constraints=[orderBy("createdAt","desc"),orderBy(documentId(),"desc"),...(cursor?[startAfter(new Timestamp(cursor.seconds,cursor.nanoseconds),cursor.id)]:[]),limit(cursor?DJ_REQUEST_HISTORY_LIMIT:DJ_REQUEST_LATEST_LIMIT)];
+   const snap=await getDocsFromServer(query(collection(db,"accessRequests"),...constraints));
+   if(authGeneration!==generation||!state.isAdmin||state.user?.uid!==uid)return;
+   // If a decision completed while the query was in progress, keep its updated cached state.
+   if((djRequestRevisions.get(uid)||0)!==revision){djRenderRequests(djReadRequestSnapshot(uid),false,"A request changed while refreshing. Press Refresh Data for the latest list.");return;}
+   const page=snap.docs.map(djRequestDisplayRow),last=page.at(-1),all=cursor?[...(saved?.rows||[]),...page]:page;
+   const rows=[...new Map(all.map(r=>[r.id,r])).values()],next={at:cursor?saved.at:Date.now(),rows,more:snap.size===(cursor?DJ_REQUEST_HISTORY_LIMIT:DJ_REQUEST_LATEST_LIMIT)&&!!last?.cursor,cursor:last?.cursor?{...last.cursor,id:last.id}:null};
+   djSaveRequestSnapshot(uid,next);djRenderRequests(next);
+  }catch(error){if(authGeneration===generation&&state.user?.uid===uid&&state.isAdmin)djRenderRequests(djReadRequestSnapshot(uid),false,"Refresh failed. Saved requests are retained. "+error.message);}
+ })();
+ djRequestJobs.set(uid,job);
+ try{return await job;}finally{if(djRequestJobs.get(uid)===job)djRequestJobs.delete(uid);}
+}
+
 async function loadQs() {
   const list = $("questionsList");
   if (!list) return;
@@ -3195,14 +3357,6 @@ async function deleteQ(row) {
     }}]);
 }
 
-async function refreshQuestions() {
-  clearQCache();
-  clearFastReads("admin-catalog");
-  if ($("questionsList")) return loadQs();
-  for (const key of fastReads.keys()) if (key.includes(":stat:statQuestions")) fastReads.delete(key);
-  return loadStats();
-}
-
 function downloadJSON(filename,content) {
   const url = URL.createObjectURL(new Blob([JSON.stringify(content,null,2)],{type:"application/json"}));
   const link = document.createElement("a");
@@ -3314,22 +3468,28 @@ async function toggleBlock(uid, currentStatus) {
      }}]);
 }
 async function approveRequest(rid,uid,type,planId) {
+ const actor=state.user?.uid,generation=authGeneration;if(!actor||!state.isAdmin)return;
  if(type!=="premium") return toast("Legacy practice requests cannot activate paid access. Choose Grant Premium in Students.","warn");
- if(!await confirmAction("Approve this request only? Premium will not be activated. Manage Premium in Students."))return;
- if(await safeAction("adminMembership",{action:"approve",rid,uid,planId})){clearFastReads("approved-payment:"+uid);void updatePendingCount();toast("Request approved. Manage Premium in Students.","ok");djPaintRequestDecision(rid,"approved");}
+ if(!await confirmAction("Approve this request only? Premium will not be activated. Manage Premium in Students.")||state.user?.uid!==actor||authGeneration!==generation||!state.isAdmin)return;
+ if(await safeAction("adminMembership",{action:"approve",rid,uid,planId})&&state.isAdmin&&state.user?.uid===actor&&authGeneration===generation){clearFastReads("approved-payment:"+uid);toast("Request approved. Manage Premium in Students.","ok");djPaintRequestDecision(rid,"approved","pending");}
 }
 async function rejectRequest(rid) {
-  if(!await confirmAction("Reject this request? Premium will not change."))return;
+  const actor=state.user?.uid,generation=authGeneration;if(!actor||!state.isAdmin)return;
+  if(!await confirmAction("Reject this request? Premium will not change.")||state.user?.uid!==actor||authGeneration!==generation||!state.isAdmin)return;
   try {
     await runTransaction(db,async tx=>{const ref=doc(db,"accessRequests",rid),snap=await tx.get(ref);if(!snap.exists()||snap.data().status!=="pending")throw Error("Request is no longer pending");const r=snap.data();tx.update(ref,{status:"rejected"});tx.set(doc(collection(db,"adminAuditLogs")),{admin:requireSession(),uid:r.uid,studentName:String(r.name||"").slice(0,120),studentEmail:String(r.email||"").slice(0,254),action:"rejectRequest",requestId:rid,createdAt:serverTimestamp()});});djInvalidateAuditPages();
-    djInvalidateRequestPages();clearFastReads("stat:statPending");void updatePendingCount();
+    if(state.user?.uid!==actor||authGeneration!==generation||!state.isAdmin)return;
+    djInvalidateRequestPages();clearFastReads("stat:statPending");
     toast("Rejected", "ok"); djPaintRequestDecision(rid,"rejected");
   } catch (e) { toast("Failed: " + e.message, "err"); }
 }
 
 /* ============ AUTH LISTENER & BOOT ============ */
 function renderWithBootTarget(screen, params) {
-  if (screen === "loading" || screen === "login" || screen === "signup") {
+  // An ordinary admin login goes directly to Overview; an intentional deep link still works.
+  if (state.isAdmin && ["loading","login","signup","home"].includes(screen) && !params?.next) {
+    replaceNavigate("admin");
+  } else if (screen === "loading" || screen === "login" || screen === "signup") {
     replaceNavigate("home");
   } else if (screen === "exam") {
     const saved = loadExamState();
@@ -3378,27 +3538,59 @@ function djApplyDataGeneration(oldVersion){
  if(!state.isAdmin)state.plans=[]; // Do not present old plan prices after an observed generation change.
  for(const key of ["catalog","results","premium-plans"])loadedViews.delete(`${state.user?.uid}:${key}`);
  for(const key of [...loadedViews.keys()])if(key.startsWith(`${state.user?.uid}:start-result:`))loadedViews.delete(key);
- if(experienceSession){experienceSession.reviewsAt=0;experienceSession.optionalNoticesAt=0;experienceSession.optionalScreen=null;}
+ if(experienceSession){experienceSession.reviewsAt=0;experienceSession.optionalNoticesAt=0;experienceSession.optionalScreen=null;experienceSession.aiLoaded=false;experienceSession.aiError="";experienceSession.pastLoaded=false;experienceSession.pastError="";experienceSession.officialLoaded=false;experienceSession.officialError="";}
  if(!state.exam&&!state.practice&&state.screen!=="admin")queueMicrotask(()=>loadRouteData());
 }
-async function readAppConfig() {
-  const data = await memoRead("config", async () => {
-    const cached = await publicCache("main");
-    if (cached) return cached;
-    const snap = await getDocFromServer(doc(db, "appConfig", "main"));
-    const value = snap.data() || {};
-    void publicCache("main", value);
-    return value;
-  }, PUBLIC_CACHE_TTL);
-  const oldVersion=Number(appConfig.optimization?.version)||1;
-  appConfig = {...appConfig, ...data};
-  if((Number(appConfig.optimization?.version)||1)!==oldVersion){
-    djApplyDataGeneration(oldVersion);
-
-  }
-  return appConfig;
+function djAcceptMainConfig(data){
+ const previous=appConfig,oldVersion=Number(previous.optimization?.version)||1;
+ if((Number(data.optimization?.version)||1)<oldVersion||Object.keys(previous.contentVersions||{}).some(k=>djContentVersion(k,data)<djContentVersion(k,previous)))return appConfig;
+ appConfig={...previous,...data};
+ const changed=["questions","ai","past","plans","notices","reviews","config","visibility"].filter(k=>djContentVersion(k,previous)!==djContentVersion(k));
+ if((Number(appConfig.optimization?.version)||1)!==oldVersion)djApplyDataGeneration(oldVersion);
+ if(changed.includes("questions")){questionCache.clear();clearFastReads("catalog","catalog-server");loadedViews.delete(state.user?.uid+":catalog");}
+ if(changed.includes("plans")){djPlanCacheMemory=null;try{djLocalStorage.removeItem(djPlanStorageKey());}catch{}state.plans=[];loadedViews.delete(state.user?.uid+":premium-plans");}
+ if(experienceSession){const x=experienceSession;if(changed.includes("notices"))x.optionalNoticesAt=0;
+ if(changed.includes("reviews"))x.reviewsAt=0;
+ if(changed.includes("ai")){x.aiLoaded=false;x.aiError="";}if(changed.includes("past")){x.pastLoaded=false;x.pastError="";}if(changed.includes("questions")){x.officialLoaded=false;x.officialError="";}}
+ if(changed.length&&!state.isAdmin&&!state.exam&&!state.practice&&state.user)queueMicrotask(()=>{if(state.exam||state.practice)return;if(changed.some(k=>k!=="visibility"))loadRouteData();if(["home","tests","sets","start","premium","past-sets","ai-tests","practice"].includes(state.screen))render();});
+ return appConfig;
 }
 
+// A small public config check, not a bulk-content expiry timer.
+function djContentCheckIntervalMs(){
+ const n=Number(djOptimization().contentCheckMinutes);
+ return (Number.isInteger(n)&&n>=5&&n<=1440?n:360)*60000;
+}
+let djMainCheckedAt=0,djMainCheckPending=null,djMainErrorUntil=0;
+function djConfigCheckDue(now=Date.now()){
+ return now>=djMainErrorUntil&&(!djMainCheckedAt||now<djMainCheckedAt||now-djMainCheckedAt>=djContentCheckIntervalMs());
+}
+async function readAppConfig(force=false) {
+ if(!force&&!djConfigCheckDue())return appConfig;
+ if(djMainCheckPending)return djMainCheckPending;
+ const job=(async()=>{
+  if(!force){
+   const cached=await publicCache("main",undefined,djContentCheckIntervalMs(),true);
+   if(cached){djAcceptMainConfig(cached.value||{});djMainCheckedAt=cached.time;return appConfig;}
+   if(!djConfigCheckDue())return appConfig;
+  }
+  try{
+   const value=(await getDocFromServer(doc(db,"appConfig","main"))).data()||{};
+   djAcceptMainConfig(value);djMainCheckedAt=Date.now();djMainErrorUntil=0;await publicCache("main",appConfig);return appConfig;
+  }catch(e){djMainErrorUntil=Date.now()+60000;throw e;}
+ })();
+ djMainCheckPending=job;
+ try{return await job;}finally{if(djMainCheckPending===job)djMainCheckPending=null;}
+}
+function djWatchContentVersions(session){
+ if(!session||session.versionWatch||state.isAdmin)return;
+ session.versionWatch=true;
+ session.stops.push(onSnapshot(doc(db,"appConfig","main"),{includeMetadataChanges:true},snap=>{
+  if(experienceSession!==session||snap.metadata.fromCache||snap.metadata.hasPendingWrites)return;
+  const value=snap.data()||{};djAcceptMainConfig(value);djMainCheckedAt=Date.now();djMainErrorUntil=0;void publicCache("main",appConfig);
+ },e=>{session.versionWatch=false;console.warn("Content version update unavailable",e.code);}));
+ // Required rules and user security listeners remain independent.
+}
 function djLoadSharedProgress(uid){
  if(!state.user||state.user.uid!==uid||state.exam||state.practice||!["home","profile"].includes(state.screen))return;
  const cached=loadResultsCache(uid),key=`${uid}:results`;
@@ -3408,6 +3600,7 @@ function djLoadSharedProgress(uid){
  return job;
 }
 function loadRouteData() {
+  if(!djTestRouteShown(state.screen))return;
   if (!state.user || !state.profile || (!state.isAdmin && securityIsBlocked(state.profile))) return;
   const uid = state.user.uid;
   const screen = state.screen;
@@ -3429,9 +3622,9 @@ function loadRouteData() {
     void loadView("premium-plans",loadPlansCached,plans=>{state.plans=plans;},60000);
   }
   if (screen === "admin" && adminTab === "settings") {
-    void loadView("plans", async () => Promise.all([loadPlans(),readAppConfig()]), ([plans]) => {state.plans = plans;});
+    void loadView("plans", async () => Promise.all([loadPlansCached(),readAppConfig()]), ([plans]) => {state.plans = plans;},DJ_CONTENT_TTL);
   }
-  // Pending count is refreshed by Overview entry or explicit request actions, not a render loop.
+  // Pending count is a manual Overview snapshot, not a background read.
   if (screen === "leaderboard") {
     void loadView("combined-leaderboard",sparkLoadLeaderboard,rows=>{state.combinedLeaderboard=rows;},djCacheMs("rankingMinutes"));
   }
@@ -3454,17 +3647,6 @@ async function freshProfile() {
 async function ensureSetAccess(idx,profile){if(!defaultSets[idx])throw Error('Invalid mock test set');profile ||= await assertExperienceAccess();await readCatalog(true);if(!visibleSet(idx)){comingSoon();return false;}if(state.isAdmin)return true;if(profile.status!=='active'||securityIsBlocked(profile))throw Error('This account is unavailable.');if(setMeta(idx).access==='free')return true;await checkFreeAccess(profile);return true;}
 
 async function loadBookmarkSets(){const ids=[...new Set((state.profile.bookmarks||[]).map(mark=>mark.set))];if(!ids.length)return [];const profile=await assertExperienceAccess();await readCatalog(true);const permitted=ids.filter(idx=>defaultSets[idx]&&visibleSet(idx)&&canUseSet(idx));if(permitted.some(idx=>setMeta(idx).access==='premium'))await checkFreeAccess(profile);return buildSets((await Promise.all(permitted.map(idx=>readSetRows(idx)))).flat());}
-
-async function updatePendingCount() {
-  if (!state.isAdmin) return;
-  if(state.screen==="admin"&&adminTab==="overview"&&djOverviewVisit){djPaintOverview(djOverviewVisit);return;}
-  const uid = state.user.uid;
-  try {
-    const count = await memoRead("stat:statPending", () => getCountFromServer(query(collection(db,"accessRequests"),where("status","==","pending"))).then(snap => snap.data().count),60000);
-    if (state.user?.uid !== uid) return;
-    djPaintPending(count);
-  } catch {}
-}
 
 function loadDataInBackground() {
   loadedViews.clear();
@@ -3507,7 +3689,7 @@ async function handleAuthSession(user) {
   resetExperienceSession();
   experienceConfig={...EXPERIENCE_DEFAULTS};state.authoritativeProfile=false;state.accountLoadError=null;
   const previousUid = state.user?.uid;
-  djOverviewVisit=null;
+  djOverviewVisit=null;djResetAdminOnline();
   clearInterval(presenceTimer);
   clearInterval(state._tick);
   clearInterval(state._lockTick);
@@ -3517,7 +3699,7 @@ async function handleAuthSession(user) {
   loadedViews.clear();
   questionCache.clear();
   warmMedia.clear();
-  state._studentSearch="";state._studentDraft="";state._studentFilter="all";state._studentPage=0;state._studentAll=false;state.reviewAllowed=null;state._pendingCount=0;
+  state._studentSearch="";state._studentDraft="";state._studentFilter="all";state._studentPage=0;state._studentAll=false;state.reviewAllowed=null;state._pendingCount=null;
   adminQuestionGroup=OCT;adminQuestionSet=1;djQuestionEditorSelection={};adminTab="overview";
   clearStudentPages();
   if (previousUid && previousUid !== user?.uid) {
@@ -3541,7 +3723,7 @@ async function handleAuthSession(user) {
   if (redirectTarget?.startsWith("#/")) history.replaceState({}, "", redirectTarget);
   const {screen,params} = parseHash();
   const cached = loadProfileCache(user.uid);
-  if (cached && cached.status === "active" && ["home","login","signup"].includes(screen) && !params.next) {
+  if (!state.isAdmin && cached && cached.status === "active" && ["home","login","signup"].includes(screen) && !params.next) {
     state.profile = cached;
     state.screen = "home";
     render();
@@ -3554,7 +3736,7 @@ async function handleAuthSession(user) {
     loadedViews.set(`${user.uid}:profile-refresh`,{time:Date.now()});
     securityStart(user);
     djResumeRankSync();
-    void loadExperienceSession();
+    if (!state.isAdmin) void loadExperienceSession();
     if (!state.isAdmin && securityIsBlocked(profile)) {
       replaceNavigate("home");
       return;
@@ -3566,7 +3748,7 @@ async function handleAuthSession(user) {
         [{label:"Logout",cls:"btn-danger",onClick:logout,keepOpen:true}]);
       return;
     }
-    if (state.screen === "home" && cached && ["home","login","signup"].includes(screen) && !params.next) {
+    if (!state.isAdmin && state.screen === "home" && cached && ["home","login","signup"].includes(screen) && !params.next) {
       if (screen !== "home") replaceNavigate("home");
       else render();
     } else renderWithBootTarget(screen, params);
@@ -3849,7 +4031,7 @@ async function openPayment(planId){
  const token=state._paymentOpenToken=(state._paymentOpenToken||0)+1;
  modal("Opening payment",`<p>Loading payment details…</p>`,[{label:"Cancel",cls:"btn-ghost"}]);
  let pending;
- try{const [requests,current,config]=await Promise.all([getDocsFromServer(query(collection(db,"accessRequests"),where("uid","==",actor),where("status","==","pending"))),getDocFromServer(doc(db,"plans",planId)),getDocFromServer(doc(db,"appConfig","main"))]);if(state.user?.uid!==actor)return;pending=requests;if(!current.exists()||current.data().active===false)return modal("Plan unavailable","This plan is no longer available.");plan={id:planId,...current.data()};appConfig={...appConfig,...config.data()};}catch(error){if(token===state._paymentOpenToken)closeModal();toast("Could not check payment details. Try again.","err");return;}
+ try{const [requests,current,config]=await Promise.all([getDocsFromServer(query(collection(db,"accessRequests"),where("uid","==",actor),where("status","==","pending"))),getDocFromServer(doc(db,"plans",planId)),getDocFromServer(doc(db,"appConfig","main"))]);if(state.user?.uid!==actor)return;pending=requests;if(!current.exists()||current.data().active===false)return modal("Plan unavailable","This plan is no longer available.");plan={id:planId,...current.data()};djAcceptMainConfig(config.data()||{});await publicCache("main",appConfig);djMainCheckedAt=Date.now();}catch(error){if(token===state._paymentOpenToken)closeModal();toast("Could not check payment details. Try again.","err");return;}
  if(token!==state._paymentOpenToken||!$("modal").classList.contains("show"))return;
  if(!pending.empty)return modal("Request already pending","Your payment request is waiting for admin verification. Please do not submit again.");
  const email=state.user.email||"";
@@ -4092,7 +4274,7 @@ function updateInstallBanner(){
  $('installNow').onclick=async()=>{const prompt=deferredInstall;if(!prompt){djOpenInstallHelp();return;}deferredInstall=null;try{await prompt.prompt();const choice=await prompt.userChoice;if(choice?.outcome==='accepted')markDreamJapanInstalled();else div.remove();}catch{div.remove();updateInstallBanner();djOpenInstallHelp();}};
 }
 
-function enhancedSettings(){return `<div class="card mt-2"><h3>Payment and install settings</h3><label>eSewa number<input class="input" id="cfgEsewa" value="${esc(appConfig.esewaNumber)}"></label><label>WhatsApp number with country code<input class="input" id="cfgWhatsapp" value="${esc(appConfig.whatsappNumber)}"></label><label>QR path<input class="input" id="cfgQR" value="${esc(appConfig.qrPath)}"></label><label><input type="checkbox" id="cfgInstall" ${appConfig.installPromptEnabled?"checked":""}> Show install suggestion</label><button class="btn btn-primary mt-2" id="saveConfig">Save settings</button><h4 class="mt-2">Returning-member renewal offer</h4><label><input type="checkbox" id="djRenewalOn" ${appConfig.renewalEnabled!==false?"checked":""}> Enable offer</label><label>Discount (%)<input type="number" id="djRenewalPercent" min="0" max="100" step="1" class="input" value="${djRenewalPercent()}"></label><label>Eligibility<select id="djRenewalCondition" class="input"><option value="all" ${appConfig.renewalCondition!=="expired"?"selected":""}>Existing or expired premium</option><option value="expired" ${appConfig.renewalCondition==="expired"?"selected":""}>Expired only</option></select></label><label>Offer begins (Nepal date, optional)<input type="date" id="djRenewalBegin" class="input" value="${esc(appConfig.renewalBegins||"")}"></label><label>Offer ends (inclusive, optional)<input type="date" id="djRenewalEnd" class="input" value="${esc(appConfig.renewalEnds||"")}"></label><button class="btn btn-primary" id="djSaveRenewal">Save renewal offer</button> <button class="btn btn-ghost" id="djViewRenewalOffer" type="button">View Offer</button></div><div class="card mt-2"><h3>Premium plans</h3><div id="adminPlans">${state.plans.map(p=>`<div class="plan-row"><b>${esc(p.name)}</b><span>NPR ${Number(p.price)} · ${Number(p.days)} days · ${p.active!==false?"Active":"Hidden"}</span><button class="btn btn-sm btn-ghost" data-edit-plan="${esc(p.id)}">Edit</button></div>`).join("")}</div><button id="addPlan" class="btn btn-primary mt-2">Add plan</button></div>`;}
+function enhancedSettings(){return `<details class="admin-feature-panel mt-2"><summary>Payment and install settings</summary><div class="card"><label>eSewa number<input class="input" id="cfgEsewa" value="${esc(appConfig.esewaNumber)}"></label><label>WhatsApp number with country code<input class="input" id="cfgWhatsapp" value="${esc(appConfig.whatsappNumber)}"></label><label>QR path<input class="input" id="cfgQR" value="${esc(appConfig.qrPath)}"></label><label><input type="checkbox" id="cfgInstall" ${appConfig.installPromptEnabled?"checked":""}> Show install suggestion</label><button class="btn btn-primary mt-2" id="saveConfig">Save settings</button></div></details><details class="admin-feature-panel mt-2"><summary>Returning-member renewal offer</summary><div class="card"><label><input type="checkbox" id="djRenewalOn" ${appConfig.renewalEnabled!==false?"checked":""}> Enable offer</label><label>Discount (%)<input type="number" id="djRenewalPercent" min="0" max="100" step="1" class="input" value="${djRenewalPercent()}"></label><label>Eligibility<select id="djRenewalCondition" class="input"><option value="all" ${appConfig.renewalCondition!=="expired"?"selected":""}>Existing or expired premium</option><option value="expired" ${appConfig.renewalCondition==="expired"?"selected":""}>Expired only</option></select></label><label>Offer begins (Nepal date, optional)<input type="date" id="djRenewalBegin" class="input" value="${esc(appConfig.renewalBegins||"")}"></label><label>Offer ends (inclusive, optional)<input type="date" id="djRenewalEnd" class="input" value="${esc(appConfig.renewalEnds||"")}"></label><button class="btn btn-primary" id="djSaveRenewal">Save renewal offer</button> <button class="btn btn-ghost" id="djViewRenewalOffer" type="button">View Offer</button></div></details><details class="admin-feature-panel mt-2"><summary>Premium plans</summary><div class="card"><div id="adminPlans">${state.plans.map(p=>`<div class="plan-row"><b>${esc(p.name)}</b><span>NPR ${Number(p.price)} · ${Number(p.days)} days · ${p.active!==false?"Active":"Hidden"}</span><button class="btn btn-sm btn-ghost" data-edit-plan="${esc(p.id)}">Edit</button></div>`).join("")}</div><button id="addPlan" class="btn btn-primary mt-2">Add plan</button></div></details>`; }
 function editPlan(id){const p=state.plans.find(p=>p.id===id)||{name:"",price:500,days:15,active:true,benefits:[]};modal(id?"Edit plan":"Add plan",`<label>Name<input id="planName" class="input" value="${esc(p.name)}"></label><label>Price NPR<input id="planPrice" class="input" type="number" min="0" value="${Number(p.price)}"></label><label>Days<input id="planDays" class="input" type="number" min="1" value="${Number(p.days)}"></label><label>Benefits, one per line<textarea id="planBenefits" class="input">${esc(p.benefits.join("\n"))}</textarea></label><label><input id="planActive" type="checkbox" ${p.active!==false?"checked":""}> Available for purchase</label>`,[{label:"Cancel",cls:"btn-ghost"},{label:"Save",onClick:async()=>{const plan={name:$("planName").value.trim(),price:Number($("planPrice").value),days:Number($("planDays").value),active:$("planActive").checked,benefits:$("planBenefits").value.split("\n").map(v=>v.trim()).filter(Boolean)};if(!plan.name||!Number.isFinite(plan.price)||plan.price<0||!Number.isInteger(plan.days)||plan.days<1||plan.days>3650)return toast("Enter valid plan details","err");try{await setDoc(doc(db,"plans",id||uuid()),plan);state.plans=await loadPlans();render();}catch(e){toast(e.message,"err");}}}]);}
 window.addEventListener("unhandledrejection",e=>{console.error(e.reason);toast(e.reason?.message||"Request failed. Please retry.","err");});
 window.addEventListener("offline",()=>toast("Connection lost. Current media may remain available; reconnect to save results.","warn"));
@@ -4152,7 +4334,7 @@ async function openRenewal(planId) {
   const uid = state.user.uid;
   modal("Renewal offer", `<p>Preparing your WhatsApp renewal message…</p>`);
   try {
-    const [fresh,profile,current]=await Promise.all([getDocFromServer(doc(db,"appConfig","main")),freshProfile(),getDocFromServer(doc(db,"plans",planId))]);if(state.user?.uid!==uid)return;if(!current.exists()||current.data().active===false)return modal("Plan unavailable","This plan is no longer available.");plan={id:planId,...current.data()};appConfig={...appConfig,...(fresh.data()||{})};
+    const [fresh,profile,current]=await Promise.all([getDocFromServer(doc(db,"appConfig","main")),freshProfile(),getDocFromServer(doc(db,"plans",planId))]);if(state.user?.uid!==uid)return;if(!current.exists()||current.data().active===false)return modal("Plan unavailable","This plan is no longer available.");plan={id:planId,...current.data()};djAcceptMainConfig(fresh.data()||{});await publicCache("main",appConfig);djMainCheckedAt=Date.now();
   } catch {
     if (state.user?.uid === uid && $("modal").classList.contains("show")) modal("Please reconnect", "Could not load the admin WhatsApp number. Please reconnect and try again.");
     return;
@@ -4822,7 +5004,7 @@ function securityAdminHTML() {
     <p id="securityStatus" class="muted small" role="status"></p>
   </section>
   <section class="card dj-security mt-2" id="automaticBlockCard"><button type="button" class="btn btn-primary" id="securityAutoBlocks">Load recent automatic blocks</button><div id="securityAutoBlockedList" aria-live="polite"></div></section><section class="card dj-security mt-2"><button type="button" class="btn btn-ghost" id="loadSecurityAlerts">Load recent security alerts</button><div id="securityAlerts"></div></section>
-  <section class="card dj-security mt-2"><h3>Live active students</h3><p class="muted small">Browser seen in the last 7 minutes.</p><div id="securityLive">Loading presence…</div></section>
+  <section class="card dj-security mt-2"><h3>Live active students</h3><p class="muted small">Browser seen in the last 7 minutes. Server check every ${djOptimization().onlineMinutes} minutes while visible. <span id="securityOnlineChecked"></span></p><div id="securityLive">Loading presence…</div></section>
   <section class="card dj-security mt-2"><h3>Blocked students</h3><div id="securityBlockedList">Loading restrictions…</div>
   <button class="btn btn-ghost btn-sm mt-1" id="securityMoreBlocked">Next restrictions</button>
 </section>`;
@@ -4857,7 +5039,7 @@ function securityBindAdmin() {
   const showPresence = () => {
     const root = $("securityLive");
     if (securityAdminPanel !== panel || !root) return;
-    const recent = panel.presence.filter(row => Date.now()-securityMs(row.lastSeen) < 420000 &&
+    const recent = panel.presence.filter(row => (panel.presenceAt||Date.now())-securityMs(row.lastSeen) < 420000 &&
       row.status === "active" && !securityIsBlocked(row) && row.role !== "admin" && row.email !== ADMIN_EMAIL);
     root.innerHTML = recent.length ? recent.map(row =>
       `<div class="dj-security-row"><div><b>${esc(row.name || row.email || securityCode(row.uid))}</b>
@@ -4867,12 +5049,14 @@ function securityBindAdmin() {
   };
   const users = collection(db,"users");
   const reports = collection(db,"securityActivity");
-  panel.unsubscribe.push(onSnapshot(securityPolicyRef(),snap => {
+  const loadSecurityPolicy=()=>memoRead("admin-security-policy",()=>getDocFromServer(securityPolicyRef()),5*60000).then(snap=>{
+    if(securityAdminPanel!==panel||!form.isConnected)return;
     panel.policy = {...SECURITY_POLICY,...snap.data()};
     form.elements.autoWarn.checked = panel.policy.captureAutoWarn !== false;
     form.elements.autoBlock.checked = panel.policy.captureAutoBlock !== false;
     form.querySelector("button").disabled = false;
-  },fail));
+  }).catch(fail);
+  void loadSecurityPolicy();
   const alertsQuery = query(reports,orderBy("riskAt","desc"),limit(25));
   const presenceQuery = () => query(users,where("lastSeen",">",new Date(Date.now()-420000)),orderBy("lastSeen","desc"),limit(25));
   function applyAlerts(snap) {
@@ -4882,13 +5066,20 @@ function securityBindAdmin() {
     root.innerHTML = panel.alerts.length ? panel.alerts.map(securityAlertRow).join("") : "<p>No suspicious activity reported.</p>";
     securityBindProfiles(root);
   }
-  function applyPresence(snap) {
-    panel.presence = snap.docs.map(item => ({uid:item.id,...item.data()}));
+  function applyPresence(result) {
+    if(securityAdminPanel!==panel)return;
+    panel.presenceAt=result.checkedAt;
+    panel.presence = result.value.docs.map(item => ({uid:item.id,...item.data()}));
+    if($("securityOnlineChecked"))$("securityOnlineChecked").textContent="Checked: "+new Date(result.checkedAt).toLocaleTimeString();
     showPresence();
   }
+  panel.checkPresence=async()=>{
+    if(securityAdminPanel!==panel||!state.isAdmin||state.screen!=="admin"||adminTab!=="security"||document.visibilityState!=="visible")return;
+    try{applyPresence(await djAdminOnlineRead("list",()=>getDocsFromServer(presenceQuery())));}catch(e){fail(e);}
+  };
   $("loadSecurityAlerts").onclick=async()=>{const b=$("loadSecurityAlerts");b.disabled=true;try{applyAlerts(await getDocsFromServer(alertsQuery));}catch(e){fail(e);}finally{b.disabled=false;}};
-  // Presence is read only by explicit Refresh.
-  panel.presenceTimer = setInterval(showPresence,30000);
+  panel.presenceTimer = setInterval(panel.checkPresence,30000);
+  void panel.checkPresence();
 
   async function totals() {
     try {
@@ -4951,7 +5142,7 @@ function securityBindAdmin() {
     const save = form.querySelector("button");
     save.disabled = true;
     try {
-      await setDoc(securityPolicyRef(),{captureAutoWarn:form.elements.autoWarn.checked,captureAutoBlock:form.elements.autoBlock.checked},{merge:true});
+      await setDoc(securityPolicyRef(),{captureAutoWarn:form.elements.autoWarn.checked,captureAutoBlock:form.elements.autoBlock.checked},{merge:true});clearFastReads("admin-security-policy");
       experienceConfig.captureAutoWarn=form.elements.autoWarn.checked;experienceConfig.captureAutoBlock=form.elements.autoBlock.checked;
       status.textContent = "Automation settings saved.";
     } catch (error) { fail(error); }
@@ -4966,7 +5157,7 @@ function securityBindAdmin() {
     try {
       const results = await Promise.allSettled([
         panel.refresh(),getDocsFromServer(alertsQuery).then(applyAlerts),
-        getDocsFromServer(presenceQuery()).then(applyPresence)
+        panel.checkPresence()
       ]);
       if (securityAdminPanel !== panel) return;
       const failed = results.find(result=>result.status === "rejected");
@@ -4977,7 +5168,7 @@ function securityBindAdmin() {
     }
   };
   $("securityMoreBlocked").onclick = () => void blocked();
-  $("securityLive").textContent="Use Refresh to load presence.";$("securityBlockedList").textContent="Use Refresh to load restrictions.";const c=$("automaticBlockCard");if(c){c.parentElement.prepend(c);c.after($("loadSecurityAlerts").closest("section"));}
+  $("securityBlockedList").textContent="Use Refresh to load restrictions.";const c=$("automaticBlockCard");if(c){c.parentElement.prepend(c);c.after($("loadSecurityAlerts").closest("section"));}
 }
 
 function securityAction(uid,action,message = "",minutes = 30) {
@@ -5132,10 +5323,11 @@ async function securityOpenStudent(uid) {
       save.disabled = true;
       try {
         await securityAction(uid,action,message,minutes);
+        djInvalidateMembershipCounts();
         for(const key of fastReads.keys())if(key.includes(":security-history:")&&key.includes(uid))fastReads.delete(key);
         clearStudentPages();
         if (adminTab === "students") void loadStudents();
-        securityAdminPanel?.refresh();
+        if($("securityStats"))$("securityStats").textContent="Security action saved. Refresh for current totals.";
         if (root.isConnected) void securityOpenStudent(uid);
         toast("Security action saved","ok");
       } catch (error) { status.textContent = error.message; }
@@ -5216,34 +5408,62 @@ function djStartLiveNotices(s){
  }
 }
 async function djRefreshOptionalExperience(s,entry=false){
+ // Student-facing notifications and reviews are never automatically fetched by admins.
+ // Admin management loaders are independent and remain usable on demand.
+ if(state.isAdmin){djStopLiveNotices(s);return;}
  if(!s?.ready||experienceSession!==s||state.user?.uid!==s.uid||state.exam||state.practice||['exam','practice','loading','admin'].includes(state.screen)||document.hidden||navigator.onLine===false){djStopLiveNotices(s);return;}
  const now=Date.now();
- if(!s.optionalConfigPending&&(!s.optionalConfigAt||now-s.optionalConfigAt>=PUBLIC_CACHE_TTL)){
+ if(!s.versionWatch&&!s.optionalConfigPending&&djConfigCheckDue(now)){
   s.optionalConfigPending=true;s.optionalConfigAt=now;
   try{await readAppConfig();}catch(e){console.warn('Optional settings unavailable',e.code);}finally{s.optionalConfigPending=false;}
   if(experienceSession!==s||state.exam||state.practice||['exam','practice','admin'].includes(state.screen))return;
  }
  const opts=djOptimization();
- if(opts.noticeMode==="live")djStartLiveNotices(s);else djStopLiveNotices(s);
- if(opts.noticeMode!=="live"&&(opts.noticeMode!=="entry"||entry)&&!s.optionalNoticesPending&&(!s.optionalNoticesAt||now-s.optionalNoticesAt>=opts.noticeMinutes*60000)){
+ djStopLiveNotices(s);
+ const noticeVersion=djContentKey("notices","uid:"+s.uid);
+ if(!s.optionalNoticesPending&&s.noticeVersion!==noticeVersion&&now>=(s.noticeRetryAt||0)){
   s.optionalNoticesPending=true;
   try{
-   const channels=await Promise.all(['all',s.uid].map(target=>getDocs(query(collection(db,'appNotifications'),where('targetUid','==',target),where('active','==',true),limit(100)))));
-   if(experienceSession!==s)return;
-   s.notifications=[...s.notifications.filter(n=>n.localSecurity),...channels.flatMap(snap=>snap.docs.map(d=>({id:d.id,...d.data()})))];s.optionalNoticesAt=Date.now();s.noticeError='';mountNotifications();mountHomeNotices();
-  }catch(e){s.noticeError=e.code||e.message;s.optionalNoticesAt=Date.now();console.warn('Notifications unavailable',e.code);}
+   const noticeKey=noticeVersion, cached=await publicCache(noticeKey,undefined,Infinity);
+   const record=cached&&Number.isFinite(cached.savedAt)?cached:await (async()=>{
+    const summary=await djReadSmallSummary("notices","globalNotices");
+    const shared=Array.isArray(summary)?{rows:summary,hasScopedNotices:false}:summary;
+    const useShared=Array.isArray(shared?.rows)&&!shared.hasScopedNotices;
+    const targets=useShared?[s.uid]:['all',s.uid];
+    const channels=await Promise.all(targets.map(target=>getDocsFromServer(query(collection(db,'appNotifications'),where('targetUid','==',target),where('active','==',true),limit(100)))));
+    const rows=[...(useShared?shared.rows:[]),...channels.flatMap(snap=>snap.docs.map(d=>djNoticeCacheRow(d)))];
+    const value={savedAt:Date.now(),rows};await publicCache(noticeKey,value);return value;
+   })();
+   if(experienceSession!==s||state.exam||state.practice)return;
+   s.notifications=[...s.notifications.filter(n=>n.localSecurity),...record.rows];s.optionalNoticesAt=record.savedAt;s.noticeVersion=noticeVersion;s.noticeRetryAt=0;s.noticeError='';mountNotifications();mountHomeNotices();
+  }catch(e){s.noticeError=e.code||e.message;s.noticeRetryAt=Date.now()+60000;console.warn('Notifications unavailable',e.code);}
   finally{s.optionalNoticesPending=false;}
  }
- if(state.screen==='home'&&(opts.reviewMode!=="entry"||entry)&&!s.reviewsPending&&(!s.reviewsAt||now-s.reviewsAt>=opts.reviewMinutes*60000)){
-  s.reviewsPending=true;try{const key='reviews:'+opts.version,cached=await publicCache(key,undefined,opts.reviewMinutes*60000);let rows=cached;if(!Array.isArray(rows)){const snap=await getDocs(query(collection(db,'publicReviews'),orderBy('publishedAt','desc'),limit(12)));rows=snap.docs.map(d=>({id:d.id,...d.data(),publishedAt:securityMs(d.data().publishedAt)}));void publicCache(key,rows,opts.reviewMinutes*60000);}if(experienceSession!==s)return;s.reviews=rows;s.reviewsAt=Date.now();mountFeedback();}catch(e){s.reviewsAt=Date.now();console.warn('Reviews unavailable',e.code);}finally{s.reviewsPending=false;}
+ const reviewVersion=djContentKey("reviews","public");
+ if(state.screen==='home'&&!s.reviewsPending&&s.reviewVersion!==reviewVersion&&now>=(s.reviewRetryAt||0)){
+  s.reviewsPending=true;try{const key=reviewVersion,cached=await publicCache(key,undefined,Infinity);let rows=cached?.rows, savedAt=cached?.savedAt;if(!Array.isArray(rows)){const summary=await djReadSmallSummary('reviews','publicReviews');if(Array.isArray(summary))rows=summary.map(djPublicReview).filter(Boolean);else{const snap=await getDocsFromServer(query(collection(db,'publicReviews'),orderBy('publishedAt','desc'),limit(12)));rows=snap.docs.map(d=>djPublicReview(d.data())).filter(Boolean);}savedAt=Date.now();await publicCache(key,{rows,savedAt});}if(experienceSession!==s||state.exam||state.practice)return;s.reviews=rows;s.reviewsAt=savedAt;s.reviewVersion=reviewVersion;s.reviewRetryAt=0;mountFeedback();}catch(e){s.reviewRetryAt=Date.now()+60000;console.warn('Reviews unavailable',e.code);}finally{s.reviewsPending=false;}
  }
 }
 async function loadExperienceSession(retry=false){
  const uid=state.user?.uid;if(!uid||!state.profile)return;
+ // Admins do not need a student agreement, live rules listener or home review timer.
+ // Read the management configuration only when a relevant tab or deliberate student preview is opened.
+ if(state.isAdmin){
+  if(state.screen==='admin'&&!['settings','security','experience'].includes(adminTab))return;
+  if(experienceSession?.uid===uid&&!retry){return experienceSession.pending;}
+  for(const stop of experienceSession?.stops||[])stop();
+  const s=experienceSession={uid,ready:false,stops:[],reviews:[],notifications:[],ai:[],referral:null};
+  s.pending=(async()=>{try{
+   const config=await getDocFromServer(doc(db,'appConfig','experience'));
+   if(experienceSession!==s||state.user?.uid!==uid)return;
+   experienceConfig={...EXPERIENCE_DEFAULTS,...config.data()};applyExperienceLabels();s.ready=true;
+   if(!state.exam&&!state.practice&&(state.screen!=='admin'||['settings','security','experience'].includes(adminTab)))render();
+  }catch(e){if(experienceSession===s){s.error=e.message;s.ready=false;}}})();return s.pending;
+ }
  if(experienceSession?.uid===uid&&!retry){const s=experienceSession,entry=s.optionalScreen!==state.screen;s.optionalScreen=state.screen;void djRefreshOptionalExperience(s,entry);return s.pending;}
  for(const stop of experienceSession?.stops||[])stop();
  const s=experienceSession={uid,ready:false,stops:[],reviews:[],notifications:[],ai:[],referral:null};
- s.pending=(async()=>{try{const [config,agreement]=await Promise.all([getDocFromServer(doc(db,'appConfig','experience')),getDocFromServer(doc(db,'users',uid,'agreements','current'))]);if(experienceSession!==s)return;experienceConfig={...EXPERIENCE_DEFAULTS,...config.data()};applyExperienceLabels();s.agreement=agreement.data();s.ready=true;void applyInviteLink(s);
+ s.pending=(async()=>{try{const [config,agreement]=await Promise.all([getDocFromServer(doc(db,'appConfig','experience')),getDocFromServer(doc(db,'users',uid,'agreements','current'))]);if(experienceSession!==s)return;experienceConfig={...EXPERIENCE_DEFAULTS,...config.data()};applyExperienceLabels();s.agreement=agreement.data();s.ready=true;djWatchContentVersions(s);void applyInviteLink(s);
   s.stops.push(onSnapshot(doc(db,'appConfig','experience'),{includeMetadataChanges:true},snap=>{if(experienceSession!==s||snap.metadata.fromCache||snap.metadata.hasPendingWrites)return;experienceConfig={...EXPERIENCE_DEFAULTS,...snap.data()};applyExperienceLabels();if(s.agreement?.version<(experienceConfig.requiredRulesVersion||experienceConfig.rulesVersion)){stopAudio();if(state.exam){saveExamState(state.exam);clearInterval(state._tick);}closeModal();render();}},e=>console.warn('Rules update unavailable',e.code)));
   // Optional content is fetched on demand; security and agreement listeners remain live.
   s.optionalScreen=state.screen;void djRefreshOptionalExperience(s,true);
@@ -5253,7 +5473,10 @@ async function loadExperienceSession(retry=false){
  }catch(e){if(experienceSession!==s)return;s.error=e.message;s.ready=false;render();}})();return s.pending;
 }
 function testHubCard(title,detail,action){return '<button class="home-series-button" '+action+'><span class="home-collection-icon">'+homeIcon("book")+'</span><span class="home-collection-copy"><strong>'+title+'</strong><small>'+detail+'</small></span><span class="home-collection-arrow">'+homeIcon("arrow")+'</span></button>';}
-function renderTestsHub(){return topbarHTML()+'<main class="wrap page-space"><p class="home-kicker">YOUR PRACTICE LIBRARY</p><h2 class="mb-3">Mock tests</h2><div class="home-collections">'+testHubCard('December – January Mock Test','Choose a set','data-series="'+DEC+'"')+testHubCard('October – November Mock Test','Choose a set','data-series="'+OCT+'"')+testHubCard('Past Mock Tests','Imported sets & previous Google Forms','data-go="past-sets"')+testHubCard('JFT-Basic Guide Book','Japanese practice · Nepali explanations','type="button" data-open-jft-guide')+testHubCard('Random Mock Tests','50 questions · 12 vocabulary, 12 conversation, 13 listening, 13 reading','id="startRandomMock"')+testHubCard('Section practice','50 random questions in each section','data-go="practice"')+testHubCard('AI Mock Tests','Same exam format · Japanese listening','data-go="ai-tests"')+'</div></main>'+bottomNavHTML('tests');}
+function renderTestsHub(){
+ const cards=[[DEC,'December – January Mock Test','Choose a set','data-series="'+DEC+'"'],[OCT,'October – November Mock Test','Choose a set','data-series="'+OCT+'"'],['past','Past Mock Tests','Imported sets & previous Google Forms','data-go="past-sets"'],['guide','JFT-Basic Guide Book','Japanese practice · Nepali explanations','type="button" data-open-jft-guide'],['random','Random Mock Tests','50 questions · 12 vocabulary, 12 conversation, 13 listening, 13 reading','id="startRandomMock"'],['practice','Section practice','50 random questions in each section','data-go="practice"'],['ai','AI Mock Tests','Same exam format · Japanese listening','data-go="ai-tests"']].filter(([key])=>djIsTestShown(key));
+ return topbarHTML()+'<main class="wrap page-space"><p class="home-kicker">YOUR PRACTICE LIBRARY</p><h2 class="mb-3">Mock tests</h2><div class="home-collections">'+(cards.map(([,title,detail,action])=>testHubCard(title,detail,action)).join("")||'<p class="muted">No tests are currently visible.</p>')+'</div></main>'+bottomNavHTML('tests');
+}
 function shuffleQuestions(rows){const a=structuredClone(rows);for(let i=a.length-1;i>0;i--){const j=crypto.getRandomValues(new Uint32Array(1))[0]%(i+1);[a[i],a[j]]=[a[j],a[i]];}return a;}
 async function assertExperienceAccess(access='free'){
  const uid=requireSession();await loadExperienceSession();if(state.isAdmin)return state.profile;
@@ -5262,21 +5485,25 @@ async function assertExperienceAccess(access='free'){
  if(access!=='free')await checkFreeAccess(p);return p;
 }
 async function mixedQuestionPool(){
- await assertExperienceAccess();const [,extra]=await Promise.all([readCatalog(true),getDocFromServer(doc(db,'appConfig','officialExtras'))]),allowed=ALL_SET_IDS.filter(idx=>visibleSet(idx)&&canUseSet(idx)),additional=(extra.data()?.sets||[]).filter(m=>m.isPublished&&(m.access==='free'||hasPremium()||state.isAdmin));
+ await assertExperienceAccess();const [,extra]=await Promise.all([readCatalog(true),getDocFromServer(doc(db,'appConfig','officialExtras'))]),allowed=ALL_SET_IDS.filter(idx=>visibleSet(idx)&&djOriginalShown(idx)&&canUseSet(idx)),additional=(extra.data()?.sets||[]).filter(m=>m.isPublished&&djIsTestShown(m.group)&&(m.access==='free'||hasPremium()||state.isAdmin));
  if(allowed.some(idx=>setMeta(idx).access!=='free')||additional.some(m=>m.access!=='free'))await checkFreeAccess(state.profile);
  if(allowed.some(idx=>groupFor(idx)===OCT)&&!catalog.legacySplit&&!groupSetIds(OCT).every(i=>visibleSet(i)&&canUseSet(i)))throw Error('Some practice sources need an access update. Please contact support.');
+ const access=allowed.some(i=>setMeta(i).access!=='free'||groupFor(i)===OCT&&!catalog.legacySplit)||additional.some(m=>m.access!=='free')?'premium':'free';
+ let compact=await djReadQuestionPack('allQuestions',access);
+ if(!compact){const groups=await Promise.all(GROUP_IDS.map(g=>djReadQuestionPack(g,access)));if(groups.every(Boolean))compact={original:Object.assign({},...groups.map(g=>g.original)),additional:Object.assign({},...groups.map(g=>g.additional))};}
+ if(compact){const rows=allowed.flatMap(i=>compact.original?.[i]?.version===Number(setMeta(i).version||0)?compact.original[i].rows:[]);const extras=additional.map(m=>compact.additional?.[m.id]).filter((x,i)=>x&&x.version===additional[i]?.version);if(allowed.every(i=>compact.original?.[i]?.version===Number(setMeta(i).version||0))&&extras.length===additional.length){const qs=buildSets(rows).flatMap(set=>set.sections.flatMap(sec=>sec.questions));for(const entry of extras)qs.push(...entry.questions);return uniqueQuestions(qs);}}
  const key='section-pool:'+JSON.stringify([catalog.legacySplit,allowed.map(i=>[i,setMeta(i).version,setMeta(i).access]),additional.map(m=>[m.id,m.version,m.access])]);
- return memoRead(key,async()=>{const rows=[];let legacy=null;for(const idx of allowed){if(groupFor(idx)===OCT&&!catalog.legacySplit){legacy ||=await readLegacyBank();rows.push(...legacy.filter(r=>r.set===idx));}else rows.push(...await readSetRows(idx));}const questions=buildSets(rows).flatMap(set=>set.sections.flatMap(sec=>sec.questions));for(const meta of additional){const bank=await readExtraBank('official',meta.id);questions.push(...bank.sections.flatMap(s=>s.questions));}return uniqueQuestions(questions);},PUBLIC_CACHE_TTL);
+ return djPersistedRead('questions',requireSession()+':'+key,async()=>{const rows=[];let legacy=null;for(const idx of allowed){if(groupFor(idx)===OCT&&!catalog.legacySplit){legacy ||=await readLegacyBank();rows.push(...legacy.filter(r=>r.set===idx));}else rows.push(...await readSetRows(idx));}const questions=buildSets(rows).flatMap(set=>set.sections.flatMap(sec=>sec.questions));for(const meta of additional){const bank=await readExtraBank('official',meta.id);questions.push(...bank.sections.flatMap(s=>s.questions));}return uniqueQuestions(questions);});
 }
-async function startRandomMock(){return onceJob('random-mock',async()=>{const uid=requireSession(),screen=state.screen;showPreparing('Random Mock Test','Preparing questions from both official mock-test categories…');try{const pool=structuredClone(await mixedQuestionPool()),counts=[12,12,13,13],used=new Set(),selected=[];for(const q of pool){if(!q.extraBankId){q.extraBankId='original_'+q.set;q.extraBankIdx=q.set;q.extraBankName=setMeta(q.set).name;q.extraAccess=!catalog.legacySplit&&groupFor(q.set)===OCT?'premium':setMeta(q.set).access;}q.id=q.id||q.section+':'+q.originalIndex;}const sections=SECTIONS.map((s,i)=>{const all=shuffleQuestions(pool.filter(q=>q.section===s.key)).filter(q=>{const key=JSON.stringify([q.q,q.p,q.img,q.au,q.o]);if(used.has(key))return false;used.add(key);return true;});if(all.length<counts[i])throw Error(s.name+' needs '+counts[i]+' unique accessible questions; only '+all.length+' are available.');const group=q=>q.extraGroup||groupFor(q.set),dec=all.filter(q=>group(q)===DEC),oct=all.filter(q=>group(q)===OCT),nDec=i===3?Math.floor(counts[i]/2):Math.ceil(counts[i]/2),take=[...dec.slice(0,nDec),...oct.slice(0,counts[i]-nDec)];for(const q of all)if(take.length<counts[i]&&!take.includes(q))take.push(q);selected.push(...take);return {...s,count:counts[i],questions:shuffleQuestions(take)};});const sourceMap=new Map();for(const section of sections)for(const q of section.questions){if(!q.extraBankId){const idx=q.set;q.extraBankId='original_'+idx;q.extraBankIdx=idx;q.extraBankName=setMeta(idx).name;q.extraAccess=!catalog.legacySplit&&groupFor(idx)===OCT?'premium':setMeta(idx).access;}q.id=q.id||q.section+':'+q.originalIndex;const id=q.extraBankId;if(!sourceMap.has(id))sourceMap.set(id,{id,kind:id.startsWith('original_')?'original':'official',idx:q.extraBankIdx,version:id.startsWith('original_')?Number(setMeta(q.set).version)||0:q.extraVersion,questionIds:[]});sourceMap.get(id).questionIds.push(q.id);}for(const source of sourceMap.values())source.signature=await randomSourceSignature({sections:[{questions:pool.filter(q=>q.extraBankId===source.id)}]},source.questionIds);if(state.user?.uid!==uid||state.screen!==screen)return;launchExtraExam({idx:900001,name:'Random Mock Test',duration:60,totalMarks:250,passMarks:200,version:1,source:'randomOfficial',extraId:'random',isPublished:true,access:sections.some(s=>s.questions.some(q=>q.extraAccess!=='free'))?'premium':'free',sources:[...sourceMap.values()],sections});}catch(e){toast(e.message,'err');}finally{closeModal();}});}
+async function startRandomMock(){if(!djIsTestShown('random'))return toast('Random mock tests are currently hidden.','warn');return onceJob('random-mock',async()=>{const uid=requireSession(),screen=state.screen;showPreparing('Random Mock Test','Preparing questions from both official mock-test categories…');try{const pool=structuredClone(await mixedQuestionPool()),counts=[12,12,13,13],used=new Set(),selected=[];for(const q of pool){if(!q.extraBankId){q.extraBankId='original_'+q.set;q.extraBankIdx=q.set;q.extraBankName=setMeta(q.set).name;q.extraAccess=!catalog.legacySplit&&groupFor(q.set)===OCT?'premium':setMeta(q.set).access;}q.id=q.id||q.section+':'+q.originalIndex;}const sections=SECTIONS.map((s,i)=>{const all=shuffleQuestions(pool.filter(q=>q.section===s.key)).filter(q=>{const key=JSON.stringify([q.q,q.p,q.img,q.au,q.o]);if(used.has(key))return false;used.add(key);return true;});if(all.length<counts[i])throw Error(s.name+' needs '+counts[i]+' unique accessible questions; only '+all.length+' are available.');const group=q=>q.extraGroup||groupFor(q.set),dec=all.filter(q=>group(q)===DEC),oct=all.filter(q=>group(q)===OCT),nDec=i===3?Math.floor(counts[i]/2):Math.ceil(counts[i]/2),take=[...dec.slice(0,nDec),...oct.slice(0,counts[i]-nDec)];for(const q of all)if(take.length<counts[i]&&!take.includes(q))take.push(q);selected.push(...take);return {...s,count:counts[i],questions:shuffleQuestions(take)};});const sourceMap=new Map();for(const section of sections)for(const q of section.questions){if(!q.extraBankId){const idx=q.set;q.extraBankId='original_'+idx;q.extraBankIdx=idx;q.extraBankName=setMeta(idx).name;q.extraAccess=!catalog.legacySplit&&groupFor(idx)===OCT?'premium':setMeta(idx).access;}q.id=q.id||q.section+':'+q.originalIndex;const id=q.extraBankId;if(!sourceMap.has(id))sourceMap.set(id,{id,kind:id.startsWith('original_')?'original':'official',idx:q.extraBankIdx,version:id.startsWith('original_')?Number(setMeta(q.set).version)||0:q.extraVersion,questionIds:[]});sourceMap.get(id).questionIds.push(q.id);}for(const source of sourceMap.values())source.signature=await randomSourceSignature({sections:[{questions:pool.filter(q=>q.extraBankId===source.id)}]},source.questionIds);if(state.user?.uid!==uid||state.screen!==screen)return;launchExtraExam({idx:900001,name:'Random Mock Test',duration:60,totalMarks:250,passMarks:200,version:1,source:'randomOfficial',extraId:'random',isPublished:true,access:sections.some(s=>s.questions.some(q=>q.extraAccess!=='free'))?'premium':'free',sources:[...sourceMap.values()],sections});}catch(e){toast(e.message,'err');}finally{closeModal();}});}
 
 
 function launchExtraExam(set){const sections=structuredClone(set.sections);state.exam={set,setIdx:set.idx-1,sections,attemptId:uuid(),si:0,qi:0,left:set.duration*60,paused:false,answeredCount:0,maxReachable:0,startedAt:Date.now()};acquireExamLock(set.idx-1);saveExamState(state.exam);startTimer();void bumpStreak();closeModal();navigate('exam');void djLogMaterial('extra-test',String(set.extraId||set.idx));}
 async function resumeExtraExam(saved){try{const set=saved.snapshot;if(!set?.sections?.length||saved.uid!==state.user?.uid)throw Error('Saved test unavailable.');if(set.extraId==='random'){for(const source of set.sources||[]){const current=set.source==='randomOfficial'?await loadRandomOfficialSource(source):await readExtraBank('past',source.id);if(current.version!==source.version)throw Error('A source set changed. Start again.');if(source.signature&&await randomSourceSignature(current,source.questionIds)!==source.signature)throw Error('Source questions changed. Start again.');}}else{const latest=await readExtraBank(set.source==='past'?'past':set.source==='official'?'official':'ai',set.extraId||set.aiId);if(latest.version!==set.version)throw Error('The set changed. Please start again.');}if(state.user?.uid!==saved.uid)return;const sections=set.sections.map((s,si)=>({...s,questions:s.questions.map((q,qi)=>({...q,sel:saved.answers?.[si]?.[qi]??undefined,played:saved.played?.[si]?.[qi]||0,locked:!!saved.locked?.[si]?.[qi]}))}));state.exam={...saved,set,sections,paused:false,left:Math.max(0,set.duration*60-(Date.now()-saved.startedAt)/1000),answeredCount:sections[saved.si||0].questions.filter(q=>q.sel!==undefined).length,maxReachable:saved.maxReachable||0};acquireExamLock(saved.setIdx);startTimer();render();}catch(e){clearExamState();replaceNavigate('tests');toast(e.message,'err');}}
 async function saveExtraResult(result){const uid=requireSession(),ref=doc(db,'users',uid,'extraResults',result.attemptId),old=await getDocFromServer(ref);if(!old.exists())await setDoc(ref,{...compactExtraResult(result),savedAt:serverTimestamp(),cloudSaved:true});if(state.user?.uid!==uid)return;result.cloudSaved=true;if(loadResult()?.attemptId===result.attemptId)saveResult(result);return result;}
 function renderAIList(){const sets=experienceSession?.ai||[];return topbarHTML()+'<main class="wrap page-space"><button class="btn btn-ghost" data-go="tests">← Tests</button><h2 class="mt-2 mb-2">AI Mock Tests</h2>'+sets.filter(s=>s.isPublished||state.isAdmin).map(s=>'<button class="set-card" data-ai-start="'+esc(s.id)+'"><span class="set-kana">AI</span><span class="set-info"><strong>'+esc(s.name)+'</strong><em>'+s.duration+' min · '+s.totalMarks+' marks</em></span><span class="badge badge-prem">'+(s.isPublished?(s.access==='free'?'Free':'Premium'):'Draft')+'</span></button>').join('')+(sets.some(s=>s.isPublished)?'':'<div class="card">'+(experienceSession?.aiLoaded?'No AI tests available yet.':experienceSession?.aiError||'Loading…')+'</div>')+'<button class="btn btn-ghost" id="retryAIList">Refresh</button></main>'+bottomNavHTML('tests');}
-async function loadAIList(force=false){const s=experienceSession;if(!s||s.aiLoading||!force&&(s.aiLoaded||s.aiError))return;s.aiLoading=true;try{const snap=await getDocFromServer(doc(db,'appConfig','aiTests'));if(experienceSession!==s)return;s.ai=canonicalExtraSets(snap.data()||{});s.aiLoaded=true;s.aiError='';}catch(e){s.aiError='Unable to load tests. Tap Refresh to retry.';}finally{s.aiLoading=false;if(experienceSession===s&&state.screen==='ai-tests')render();}}
-async function startAIMock(id){return onceJob('ai-start',async()=>{const uid=requireSession(),screen=state.screen;showPreparing('AI Mock Test','Preparing questions…');try{const set=await readExtraBank('ai',id);if(state.user?.uid!==uid||state.screen!==screen)return;launchExtraExam(set);}catch(e){toast(e.message,'err');}finally{closeModal();}});}
+async function loadAIList(force=false){const s=experienceSession;if(!s||s.aiLoading||!force&&((s.aiLoaded&&s.aiVersion===djContentKey('ai','catalog:aiTests'))||s.aiError))return;s.aiLoading=true;try{const key=djContentKey('ai','catalog:aiTests'),cached=state.isAdmin?null:await publicCache(key,undefined,Infinity);const shared=!cached&&!state.isAdmin?await djReadSmallSummary('ai','aiTests'):null;const record=cached||{data:shared||(await getDocFromServer(doc(db,'appConfig','aiTests'))).data()||{},savedAt:Date.now()};if(!cached&&!state.isAdmin)await publicCache(key,{...record,data:djPublicExtraCatalog(record.data)});const data=record.data;if(experienceSession!==s)return;s.ai=canonicalExtraSets(data);s.aiLoaded=true;s.aiVersion=key;s.aiCheckedAt=record.savedAt;s.aiError='';}catch(e){s.aiError='Unable to load tests. Tap Refresh to retry.';}finally{s.aiLoading=false;if(experienceSession===s&&state.screen==='ai-tests')render();}}
+async function startAIMock(id){if(!djIsTestShown('ai'))return toast('AI mock tests are currently hidden.','warn');return onceJob('ai-start',async()=>{const uid=requireSession(),screen=state.screen;showPreparing('AI Mock Test','Preparing questions…');try{const set=await readExtraBank('ai',id);if(state.user?.uid!==uid||state.screen!==screen)return;launchExtraExam(set);}catch(e){toast(e.message,'err');}finally{closeModal();}});}
 function speakJapanese(q,unlimited){
  if(ttsPlayback?.q===q){stopJapaneseSpeech();if($('playBtn'))$('playBtn').textContent='Play';return;}
  if(!('speechSynthesis' in window))return toast('Speech unavailable. Please use a device with Japanese speech support.','err');
@@ -5294,13 +5521,14 @@ function dreamJapanReviewCards(rows){
 }
 
 function mountFeedback(){
+ if(state.isAdmin){$("djFeedback")?.remove();return;}
  if(state.screen!=='home')return;const main=document.querySelector('.home-main');if(!main)return;
  let host=$('djFeedback');if(!host){host=document.createElement('section');host.id='djFeedback';main.append(host);}
  const rows=experienceSession?.reviews||[];
  host.innerHTML='<div class="home-section-title"><h3>Student experiences</h3><button type="button" class="btn btn-ghost btn-sm" id="viewMoreExperience">View more</button></div><div class="dj-feedback-grid">'+dreamJapanReviewCards(rows.slice(0,3))+'</div>';
  $('viewMoreExperience').onclick=()=>modal('Student experiences','<div class="dj-feedback-grid dj-review-list">'+dreamJapanReviewCards(experienceSession?.reviews||[])+'</div>',[{label:'Close',cls:'btn-ghost'},{label:'Add your experience here',cls:'btn-primary',onClick:()=>{openSuccessFeedback();},keepOpen:true}]);
 }
-function mountNotifications(){const s=experienceSession;if(!s||!state.user)return;let host=$('djNotifications');if(!host){host=document.createElement('aside');host.id='djNotifications';host.className='dj-notifications';host.setAttribute('aria-live','polite');document.body.append(host);}host.hidden=state.screen==='admin'||!!document.querySelector('#modal.show');const rows=s.notifications.filter(n=>n.placement!=='home'&&(!['exam','practice'].includes(state.screen)||n.localSecurity)&&noticeEligible(n)).sort((a,b)=>Number(!!b.localSecurity)-Number(!!a.localSecurity)||securityMs(b.createdAt)-securityMs(a.createdAt));const sig=JSON.stringify(rows);if(host.dataset.signature===sig)return;host.dataset.signature=sig;host.innerHTML=rows.map(n=>'<article class="card dj-notice notice-'+(n.type==='invite'?'invite':n.type==='warning'?'warning':'announcement')+'">'+noticeCardBody(n)+'</article>').join('');bindNoticeButtons(host,rows);}
+function mountNotifications(){if(state.isAdmin){$("djNotifications")?.remove();return;}const s=experienceSession;if(!s||!state.user)return;let host=$('djNotifications');if(!host){host=document.createElement('aside');host.id='djNotifications';host.className='dj-notifications';host.setAttribute('aria-live','polite');document.body.append(host);}host.hidden=state.screen==='admin'||!!document.querySelector('#modal.show');const rows=s.notifications.filter(n=>n.placement!=='home'&&(!['exam','practice'].includes(state.screen)||n.localSecurity)&&noticeEligible(n)).sort((a,b)=>Number(!!b.localSecurity)-Number(!!a.localSecurity)||securityMs(b.createdAt)-securityMs(a.createdAt));const sig=JSON.stringify(rows);if(host.dataset.signature===sig)return;host.dataset.signature=sig;host.innerHTML=rows.map(n=>'<article class="card dj-notice notice-'+(n.type==='invite'?'invite':n.type==='warning'?'warning':'announcement')+'">'+noticeCardBody(n)+'</article>').join('');bindNoticeButtons(host,rows);}
 
 
 function profileExperienceHTML(){return '<button type="button" class="btn btn-block invite-earn" id="openInvite"><span aria-hidden="true">✦</span> '+(experienceConfig.referralEnabled===false?'Invite friend · Rewards paused':'Invite friend and earn both RS.'+rewardAmount(experienceConfig))+' <span aria-hidden="true">↗</span></button>';}
@@ -5337,7 +5565,7 @@ function experienceAfterRender(){
  document.querySelectorAll('[data-ai-start]').forEach(b=>b.onclick=()=>{const id=b.dataset.aiStart;modal('AI Mock Test','<p>The same timed exam rules apply. Japanese listening uses your device voice.</p><label><input type="checkbox" id="agreeAI"> I am ready to start.</label>',[{label:'Cancel',cls:'btn-ghost'},{label:'Start exam',keepOpen:true,onClick:()=>{if(!$('agreeAI').checked)return toast('Confirm you are ready.','warn');void startAIMock(id);}}]);});
  mountFeedback();mountNotifications();mountHomeNotices();if(state.screen==='profile')void mountProfileExperience();
  mountReviewManagement();mountAdditionalOfficialSets();if(state.isAdmin&&state.screen==='admin'&&adminTab==='reports')void mountExtraReports();if(state.isAdmin&&state.screen==='admin'&&adminTab==='experience')mountCategoryManagement();
- if(state.screen==='home'){const main=document.querySelector('.home-tools-grid');if(main&&!$('allTestsHub')){const b=document.createElement('button');b.id='allTestsHub';b.className='home-tool';b.innerHTML='<span class="home-tool-icon">'+homeIcon('layers')+'</span><span class="home-tool-copy"><strong>All test modes</strong><span>Random · sections · AI</span></span>';b.onclick=()=>navigate('tests');main.append(b);}}
+ if(state.screen==='home'){const main=document.querySelector('.home-tools-grid');if(main&&!$('allTestsHub')){const b=document.createElement('button');b.id='allTestsHub';b.className='home-tool';b.innerHTML='<span class="home-tool-icon">'+homeIcon('layers')+'</span><span class="home-tool-copy"><strong>All test modes</strong><span>See available tests</span></span>';b.onclick=()=>navigate('tests');main.append(b);}}
  if(state.isAdmin&&state.screen==='admin'){mountReviewManagement();djMountOptimization();}
  if(state.isAdmin&&state.screen==='admin'&&adminTab==='security'){mountSecurityControls();mountSecurityHistoryManager();organizeSecurityPanels();}
 }
@@ -5353,9 +5581,9 @@ function bindExperienceAdmin(){
  $('startReferralCampaign').onclick=guard(async()=>{if(experienceConfig.referralStartAt)return toast('Campaign is already active.','ok');if(!await confirmAction('Activate referrals for new accounts from now? Existing accounts will not receive retroactive buyer rewards. Use this updated admin payment approval screen after activation.'))return;await setDoc(doc(db,'appConfig','experience'),{referralStartAt:serverTimestamp()},{merge:true});const snap=await getDocFromServer(doc(db,'appConfig','experience'));experienceConfig={...EXPERIENCE_DEFAULTS,...snap.data()};applyExperienceLabels();$('startReferralCampaign').textContent='Campaign active';});
  mountRewardSettings();$('loadRewards').onclick=()=>loadRewardRows();bindExperiencePanels();
 }
-async function loadAdminNotices(){try{const snap=await getDocs(query(collection(db,'appNotifications'),orderBy('createdAt','desc'),limit(50)));if(!$('adminNotices'))return;$('adminNotices')._noticeRows=snap.docs;$('adminNotices').innerHTML=snap.docs.map(d=>'<div class="dj-management-row"><strong>'+esc(d.data().title)+'</strong><span>'+esc(d.data().targetUid)+'</span><button class="btn btn-ghost btn-sm" data-edit-notice="'+esc(d.id)+'">Edit</button><button class="btn btn-ghost btn-sm" data-toggle-notice="'+esc(d.id)+'">'+(d.data().active?'Disable':'Enable')+'</button><button class="btn btn-ghost btn-sm" data-delete-notice="'+esc(d.id)+'">Delete</button></div>').join('');document.querySelectorAll('[data-delete-notice]').forEach(b=>b.onclick=()=>modal('Delete notification','<p>Remove this notification?</p>',[{label:'Cancel'},{label:'Delete',onClick:async()=>{try{await deleteDoc(doc(db,'appNotifications',b.dataset.deleteNotice));await loadAdminNotices();}catch(e){toast(e.message,'err');}}}]));document.querySelectorAll('[data-toggle-notice]').forEach(b=>b.onclick=async()=>{try{const row=snap.docs.find(d=>d.id===b.dataset.toggleNotice).data();await updateDoc(doc(db,'appNotifications',b.dataset.toggleNotice),{active:!row.active});await loadAdminNotices();}catch(e){toast(e.message,'err');}});document.querySelectorAll('[data-edit-notice]').forEach(b=>b.onclick=()=>{const row=snap.docs.find(d=>d.id===b.dataset.editNotice).data(),f=$('notificationForm').elements;f.noticeId.value=b.dataset.editNotice;for(const k of ['noticeType','audience','screen','placement','trigger','displaySeconds','repeatHours','targetUid','title','message'])f[k].value=row[k==='noticeType'?'type':k]??({noticeType:'announcement',audience:'all',screen:'all',placement:'center',trigger:'manual',displaySeconds:0,repeatHours:0}[k]??'');f.closeable.checked=row.closeable!==false;for(const k of ['startsAt','expiresAt']){const ms=securityMs(row[k]);f[k].value=ms?new Date(ms-new Date(ms).getTimezoneOffset()*60000).toISOString().slice(0,16):'';}$('noticeEditMode').textContent='Editing '+b.dataset.editNotice+' — use New notification to create another';$('notificationForm').dataset.createdAt=String(securityMs(row.createdAt));$('notificationForm').dataset.active=String(row.active!==false);$('notificationForm').scrollIntoView({block:'start'});});}catch(e){toast(e.message,'err');}}
+async function loadAdminNotices(force=true){try{if(force)djInvalidateAdminPages("admin-notices:");const snap=await memoRead("admin-notices:"+djDataVersion(),()=>getDocsFromServer(query(collection(db,'appNotifications'),orderBy('createdAt','desc'),limit(50))),5*60000);if(!$('adminNotices'))return;$('adminNotices')._noticeRows=snap.docs;$('adminNotices').innerHTML=snap.docs.map(d=>'<div class="dj-management-row"><strong>'+esc(d.data().title)+'</strong><span>'+esc(d.data().targetUid)+'</span><button class="btn btn-ghost btn-sm" data-edit-notice="'+esc(d.id)+'">Edit</button><button class="btn btn-ghost btn-sm" data-toggle-notice="'+esc(d.id)+'">'+(d.data().active?'Disable':'Enable')+'</button><button class="btn btn-ghost btn-sm" data-delete-notice="'+esc(d.id)+'">Delete</button></div>').join('');document.querySelectorAll('[data-delete-notice]').forEach(b=>b.onclick=()=>modal('Delete notification','<p>Remove this notification?</p>',[{label:'Cancel'},{label:'Delete',onClick:async()=>{try{await deleteDoc(doc(db,'appNotifications',b.dataset.deleteNotice));await loadAdminNotices();}catch(e){toast(e.message,'err');}}}]));document.querySelectorAll('[data-toggle-notice]').forEach(b=>b.onclick=async()=>{try{const row=snap.docs.find(d=>d.id===b.dataset.toggleNotice).data();await updateDoc(doc(db,'appNotifications',b.dataset.toggleNotice),{active:!row.active});await loadAdminNotices();}catch(e){toast(e.message,'err');}});document.querySelectorAll('[data-edit-notice]').forEach(b=>b.onclick=()=>{const row=snap.docs.find(d=>d.id===b.dataset.editNotice).data(),f=$('notificationForm').elements;f.noticeId.value=b.dataset.editNotice;for(const k of ['noticeType','audience','screen','placement','trigger','displaySeconds','repeatHours','targetUid','title','message'])f[k].value=row[k==='noticeType'?'type':k]??({noticeType:'announcement',audience:'all',screen:'all',placement:'center',trigger:'manual',displaySeconds:0,repeatHours:0}[k]??'');f.closeable.checked=row.closeable!==false;for(const k of ['startsAt','expiresAt']){const ms=securityMs(row[k]);f[k].value=ms?new Date(ms-new Date(ms).getTimezoneOffset()*60000).toISOString().slice(0,16):'';}$('noticeEditMode').textContent='Editing '+b.dataset.editNotice+' — use New notification to create another';$('notificationForm').dataset.createdAt=String(securityMs(row.createdAt));$('notificationForm').dataset.active=String(row.active!==false);$('notificationForm').scrollIntoView({block:'start'});});}catch(e){toast(e.message,'err');}}
 async function loadAdminAI(){const spec=extraCollection($('extraKind')?.value||'ai');try{const snap=await getDocFromServer(doc(db,'appConfig',spec.catalog));if(!$('aiAdminSets'))return;const sets=(snap.data()?.sets||[]).filter(s=>!spec.group||s.group===spec.group);$('aiAdminSets').innerHTML=sets.map(s=>'<div class="dj-management-row"><strong>'+esc(s.name)+'</strong><span>'+(s.isPublished?'Published':'Draft')+' · '+esc(s.access||'premium')+'</span><button class="btn btn-ghost btn-sm" data-edit-extra="'+esc(s.id)+'">Edit / download</button><button class="btn btn-danger btn-sm" data-delete-extra="'+esc(s.id)+'">Delete</button></div>').join('')||'<p>No sets yet.</p>';document.querySelectorAll('[data-edit-extra]').forEach(b=>b.onclick=async()=>{try{const bank=await getDocFromServer(doc(db,spec.bank,b.dataset.editExtra));$('aiBankJSON').value=JSON.stringify({...sets.find(s=>s.id===b.dataset.editExtra),rows:bank.data()?.rows||[]},null,2);drawExtraQuestions();}catch(e){toast(e.message,'err');}});document.querySelectorAll('[data-delete-extra]').forEach(b=>b.onclick=async()=>{if(!await confirmAction('Delete this set and its questions? Saved private results and historical ranking remain. Export a backup first.'))return;try{await deleteManagedSet(spec,b.dataset.deleteExtra);if(experienceSession){experienceSession.aiLoaded=false;experienceSession.pastLoaded=false;experienceSession.officialLoaded=false;}await loadAdminAI();}catch(e){toast(e.message,'err');}});}catch(e){if($('aiAdminSets'))$('aiAdminSets').textContent=e.message;}}
-async function loadReviewQueue(more=false){const host=$('feedbackQueue');if(!host)return;try{const page=await getDocs(query(collection(db,'studentFeedback'),orderBy('updatedAt','desc'),...(more&&host._cursor?[startAfter(host._cursor)]:[]),limit(50))),snap={docs:more?[...(host._rows||[]),...page.docs]:page.docs};host._rows=snap.docs;host._cursor=page.docs.at(-1);if(!$('feedbackQueue'))return;$('feedbackQueue').innerHTML=snap.docs.map(d=>'<article class="card mt-2"><strong>'+esc(d.data().name)+'</strong><p>'+esc(d.data().text)+'</p><p>'+Number(d.data().rating)+' stars · '+esc(d.data().status)+'</p><button class="btn btn-primary btn-sm" data-feedback-id="'+esc(d.id)+'" data-feedback-status="approved">Approve / show</button><button class="btn btn-ghost btn-sm" data-feedback-id="'+esc(d.id)+'" data-feedback-status="hidden">Hide</button><button class="btn btn-danger btn-sm" data-delete-feedback="'+esc(d.id)+'">Delete</button></article>').join('')||'<p>No reviews.</p>';if(page.size===50){host.insertAdjacentHTML('beforeend','<button type="button" class="btn btn-ghost" id="feedbackMore">Load older feedback</button>');$('feedbackMore').onclick=()=>loadReviewQueue(true);}document.querySelectorAll('[data-feedback-id]').forEach(b=>b.onclick=async()=>{try{const row=snap.docs.find(d=>d.id===b.dataset.feedbackId).data(),batch=writeBatch(db);batch.update(doc(db,'studentFeedback',b.dataset.feedbackId),{status:b.dataset.feedbackStatus,verifiedBy:state.user.uid,verifiedAt:serverTimestamp()});const pub=doc(db,'publicReviews',b.dataset.feedbackId);if(b.dataset.feedbackStatus==='approved')batch.set(pub,{name:row.name,text:row.text,rating:row.rating,publishedAt:serverTimestamp()});else batch.delete(pub);await batch.commit();await loadReviewQueue();}catch(e){toast(e.message,'err');}});document.querySelectorAll('[data-delete-feedback]').forEach(b=>b.onclick=async()=>{if(!await confirmAction('Delete this feedback?'))return;try{const batch=writeBatch(db);batch.delete(doc(db,'studentFeedback',b.dataset.deleteFeedback));batch.delete(doc(db,'publicReviews',b.dataset.deleteFeedback));await batch.commit();await loadReviewQueue();}catch(e){toast(e.message,'err');}});}catch(e){if($('feedbackQueue'))$('feedbackQueue').textContent=e.message;}}
+async function loadReviewQueue(more=false,force=true){const host=$('feedbackQueue');if(!host)return;try{if(force&&!more)djInvalidateAdminPages("admin-feedback:");const cursor=more?host._cursor:null,page=await memoRead("admin-feedback:"+djDataVersion()+":"+(cursor?.id||"first"),()=>getDocsFromServer(query(collection(db,'studentFeedback'),orderBy('updatedAt','desc'),...(cursor?[startAfter(cursor)]:[]),limit(20))),5*60000),snap={docs:more?[...(host._rows||[]),...page.docs]:page.docs};host._rows=snap.docs;host._cursor=page.docs.at(-1);if(!$('feedbackQueue'))return;$('feedbackQueue').innerHTML=snap.docs.map(d=>'<article class="card mt-2"><strong>'+esc(d.data().name)+'</strong><p>'+esc(d.data().text)+'</p><p>'+Number(d.data().rating)+' stars · '+esc(d.data().status)+'</p><button class="btn btn-primary btn-sm" data-feedback-id="'+esc(d.id)+'" data-feedback-status="approved">Approve / show</button><button class="btn btn-ghost btn-sm" data-feedback-id="'+esc(d.id)+'" data-feedback-status="hidden">Hide</button><button class="btn btn-danger btn-sm" data-delete-feedback="'+esc(d.id)+'">Delete</button></article>').join('')||'<p>No reviews.</p>';if(page.size===20){host.insertAdjacentHTML('beforeend','<button type="button" class="btn btn-ghost" id="feedbackMore">Load older feedback</button>');$('feedbackMore').onclick=()=>loadReviewQueue(true,false);}document.querySelectorAll('[data-feedback-id]').forEach(b=>b.onclick=async()=>{try{const row=snap.docs.find(d=>d.id===b.dataset.feedbackId).data(),batch=writeBatch(db);batch.update(doc(db,'studentFeedback',b.dataset.feedbackId),{status:b.dataset.feedbackStatus,verifiedBy:state.user.uid,verifiedAt:serverTimestamp()});const pub=doc(db,'publicReviews',b.dataset.feedbackId);if(b.dataset.feedbackStatus==='approved')batch.set(pub,{name:row.name,text:row.text,rating:row.rating,publishedAt:serverTimestamp()});else batch.delete(pub);await batch.commit();await loadReviewQueue();}catch(e){toast(e.message,'err');}});document.querySelectorAll('[data-delete-feedback]').forEach(b=>b.onclick=async()=>{if(!await confirmAction('Delete this feedback?'))return;try{const batch=writeBatch(db);batch.delete(doc(db,'studentFeedback',b.dataset.deleteFeedback));batch.delete(doc(db,'publicReviews',b.dataset.deleteFeedback));await batch.commit();await loadReviewQueue();}catch(e){toast(e.message,'err');}});}catch(e){if($('feedbackQueue'))$('feedbackQueue').textContent=e.message;}}
 
 /* Spark plan: no Cloud Functions, service-account key or paid backend. */
 const sparkDay=now=>Math.floor((now+20700000)/86400000);
@@ -5410,22 +5638,18 @@ function sparkCombineGroups(groups){const users=new Map();for(const rows of grou
 
 
 const DJ_OPT_FIELDS={
- noticeMinutes:{label:"Student notifications",min:5,initial:15},
- reviewMinutes:{label:"Public student reviews",min:5,initial:60},
+ contentCheckMinutes:{label:"Student content version check",min:5,initial:360},
  rankingMinutes:{label:"Leaderboard Top 10",min:60,initial:60},
  progressMinutes:{label:"Homepage / Profile progress",min:60,initial:60},
- plansMinutes:{label:"Premium plan list",min:60,initial:60},
  studentsMinutes:{label:"Admin student lists / search",min:2,initial:2},
  detailMinutes:{label:"Student detail and history",min:2,initial:2},
  auditMinutes:{label:"Admin action history",min:5,initial:5},
- requestMinutes:{label:"Latest requests",min:5,initial:5},
- requestHistoryMinutes:{label:"Older request history",min:5,initial:60},
- overviewMinutes:{label:"Overview cache (when enabled)",min:1,initial:5},
- materialMinutes:{label:"Repeat study activity write delay",min:15,initial:15}
+ onlineMinutes:{label:"Online list (Security / Students)",min:10,initial:10},
+ materialMinutes:{label:"Repeat study activity write delay",min:15,initial:360}
 };
 function djNormalizeOptimization(raw={}){
  const opts={};for(const [k,f] of Object.entries(DJ_OPT_FIELDS)){const n=Number(raw[k]);opts[k]=Number.isInteger(n)&&n>=f.min&&n<=1440?n:f.initial;}
- return {...opts,overviewMode:raw.overviewMode==="cache"?"cache":"fresh",requestMode:raw.requestMode==="cache"?"cache":"fresh",noticeMode:["cached","entry","live"].includes(raw.noticeMode)?raw.noticeMode:"cached",reviewMode:raw.reviewMode==="entry"?"entry":"cached",materialLogging:raw.materialLogging!==false,version:Math.max(1,Number.isSafeInteger(Number(raw.version))?Number(raw.version):1)};
+ return {...opts,noticeMinutes:360,reviewMinutes:360,plansMinutes:360,overviewMode:"manual",requestMode:"manual",noticeMode:"cached",reviewMode:"cached",materialLogging:raw.materialLogging!==false,version:Math.max(1,Number.isSafeInteger(Number(raw.version))?Number(raw.version):1)};
 }
 function djOptimization(){return djNormalizeOptimization(appConfig.optimization||{});}
 function djCacheMs(key){return djOptimization()[key]*60000;}
@@ -5529,25 +5753,25 @@ function djMountOptimization(){
  if(!state.isAdmin||state.screen!=="admin"||adminTab!=="settings"||$("djOptimization"))return;
  const host=document.createElement("details");host.id="djOptimization";host.className="admin-feature-panel mt-2 dj-optimization";
  const fields=Object.entries(DJ_OPT_FIELDS).map(([k,f])=>'<label>'+esc(f.label)+' (minutes)<input type="number" class="input" min="'+f.min+'" max="1440" step="1" id="djOpt-'+k+'"></label>').join("");
- host.innerHTML='<summary>Read, Write & Cache Control</summary><div class="card dj-optimization-content"><p class="muted small">Reduce unnecessary database reads and optional activity writes. Protected exam, payment, result and security operations always remain authoritative.</p><div class="dj-opt-version"><strong>Student cache version: <span id="djOptVersionValue"></span></strong><p class="muted small">Version refresh reaches students at the next normal configuration check, outside exams. It does not delete results or force a page reload.</p></div><h4>Cache durations</h4><div class="dj-opt-grid">'+fields+'</div><h4>Refresh behaviour</h4><div class="dj-opt-grid"><label>Admin Overview<select id="djOpt-overviewMode" class="input"><option value="fresh">Fresh on entry / manual refresh</option><option value="cache">Cache-first / manual refresh</option></select></label><label>Latest requests<select id="djOpt-requestMode" class="input"><option value="fresh">Fresh on entry</option><option value="cache">Cache-first</option></select></label><label>Student announcements<select id="djOpt-noticeMode" class="input"><option value="cached">Timed cache (recommended)</option><option value="entry">Only on screen entry if due</option><option value="live">Live while visible (higher reads)</option></select></label><label>Public reviews<select id="djOpt-reviewMode" class="input"><option value="cached">Timed cache</option><option value="entry">Only on Home entry if due</option></select></label></div><label><input id="djOpt-materialLogging" type="checkbox"> Record student study activity (optional analytics)</label><p class="muted small">Online = active within 7 minutes; presence writes keep that definition. Security and result saves are protected, not switchable.</p><div class="toolbar"><button class="btn btn-primary" id="djOptSave">Save controls</button><button class="btn btn-ghost" id="djOptReload">Refresh saved controls</button></div><h4>Refresh data manually</h4><label>Admin section<select id="djOptTarget" class="input"><option value="overview">Overview</option><option value="students">Students</option><option value="requests">Latest requests</option></select></label><button class="btn btn-ghost mt-2" id="djOptAdminRefresh">Refresh selected section</button><button class="btn btn-primary mt-2" id="djOptVersion">Refresh Student Caches / New Version</button><p class="muted small">One explicit generation change refreshes eligible caches on the next safe visit. Leaderboard keeps its minimum one-hour cache.</p><details class="admin-feature-panel mt-2"><summary>Advanced: one-time historical ranking setup</summary><p class="muted small">Existing historical ranks only. This is not a routine refresh.</p><button class="btn btn-primary" id="djInitRanking">Initialize existing ranks (one time)</button></details></div>';
- $("adminContent")?.prepend(host);
- function paint(){const opts=djOptimization();for(const k of Object.keys(DJ_OPT_FIELDS))$("djOpt-"+k).value=opts[k];for(const k of ["overviewMode","requestMode","noticeMode","reviewMode"])$("djOpt-"+k).value=opts[k];$("djOpt-materialLogging").checked=opts.materialLogging;$("djOptVersionValue").textContent=String(opts.version);}
+ host.innerHTML='<summary>Read, Write & Cache Control</summary><div class="card dj-optimization-content"><div class="dj-opt-version"><strong>Student cache version: <span id="djOptVersionValue"></span></strong><p class="muted small">Version Update reaches students on their next safe content check. Active exams, saved results and payment/security checks are unchanged.</p><button class="btn btn-primary" id="djOptVersion">Version Update</button></div><p class="muted small">Overview and Requests: manual Refresh Data only. Questions, notifications, reviews and plans use the six-hour student cache.</p><h4>Cache and check times</h4><div class="dj-opt-grid">'+fields+'</div><button class="btn btn-primary mt-2" id="djOptSave">Save</button></div>';
+ const content=$("adminContent");content?.prepend(host);
+ const migration=document.createElement("details");migration.className="admin-feature-panel mt-2";migration.id="djRankingSetup";
+ migration.innerHTML='<summary>One-time historical ranking setup</summary><div class="card"><p class="muted small">Only needed to migrate historical ranks. This is not routine refresh or cache maintenance.</p><button class="btn btn-ghost" id="djInitRanking">Initialize existing ranks (one time)</button></div>';
+ content?.append(migration);
+ function paint(){const opts=djOptimization();for(const k of Object.keys(DJ_OPT_FIELDS))$("djOpt-"+k).value=opts[k];$("djOptVersionValue").textContent=String(opts.version);}
  paint();
  $("djOptSave").onclick=async()=>{try{
-  const next={...djOptimization()};for(const [k,f] of Object.entries(DJ_OPT_FIELDS)){const raw=$("djOpt-"+k).value,v=Number(raw);if(raw===""||!Number.isInteger(v)||v<f.min||v>1440)throw Error(f.label+": enter "+f.min+"–1440 minutes.");next[k]=v;}
-  for(const k of ["overviewMode","requestMode","noticeMode","reviewMode"])next[k]=$("djOpt-"+k).value;next.materialLogging=$("djOpt-materialLogging").checked;
-  if(!await confirmAction("Save refresh controls? Changes reach students at their next configuration check."))return;
-  const saved=await runTransaction(db,async tx=>{const ref=doc(db,"appConfig","main"),snap=await tx.get(ref),old=snap.data()?.optimization||{};const merged={...djNormalizeOptimization({...old,...next}),version:djNormalizeOptimization(old).version};tx.set(ref,{optimization:merged},{merge:true});return merged;});
-  appConfig.optimization=saved;void publicCache("main",appConfig);clearFastReads("config");paint();toast("Read / write controls saved","ok");
+  const next={};for(const [k,f] of Object.entries(DJ_OPT_FIELDS)){const raw=$("djOpt-"+k).value,v=Number(raw);if(raw===""||!Number.isInteger(v)||v<f.min||v>1440)throw Error(f.label+": enter "+f.min+"–1440 minutes.");next[k]=v;}
+  if(!await confirmAction("Save cache and check times? Changes reach students at their next configuration check."))return;
+  const saved=await runTransaction(db,async tx=>{const ref=doc(db,"appConfig","main"),snap=await tx.get(ref),old=snap.data()?.optimization||{};const merged={...old,...djNormalizeOptimization({...old,...next}),version:djNormalizeOptimization(old).version};tx.set(ref,{optimization:merged},{merge:true});return merged;});
+  appConfig.optimization=saved;void publicCache("main",appConfig);clearFastReads("config");paint();toast("Cache times saved","ok");
  }catch(e){toast(e.message,"err");}};
- $("djOptReload").onclick=async()=>{try{const snap=await getDocFromServer(doc(db,"appConfig","main"));appConfig={...appConfig,...snap.data()};void publicCache("main",appConfig);clearFastReads("config");paint();toast("Saved controls loaded","ok");}catch(e){toast(e.message,"err");}};
- $("djOptAdminRefresh").onclick=()=>{const tab=$("djOptTarget").value;if(!["overview","students","requests"].includes(tab))return;if(tab==="overview"){djOverviewVisit=null;for(const id of [...Object.keys(studentCountQueries),"statPending","statReports","statQuestions"]){clearFastReads("stat:"+id);try{djLocalStorage.removeItem(djAdminStatKey(state.user.uid,id));}catch{}}}else if(tab==="students"){clearStudentPages();state._studentSearch="";state._studentDraft="";state._studentFilter="all";state._studentAll=false;state._studentPage=0;}else clearFastReads("adminRequests");adminTab=tab;render();};
- $("djOptVersion").onclick=async()=>{if(!await confirmAction("Publish a new student cache version? This temporarily increases reads. Active exams remain uninterrupted."))return;try{
-  const oldVersion=djDataVersion();const saved=await runTransaction(db,async tx=>{const ref=doc(db,"appConfig","main"),snap=await tx.get(ref),o=djNormalizeOptimization(snap.data()?.optimization||{}),next={...o,version:o.version+1};tx.set(ref,{optimization:next},{merge:true});return next;});
+ $("djOptVersion").onclick=async()=>{if(!await confirmAction("Publish a new student cache version? Student content refreshes at the next safe check; active exams remain uninterrupted."))return;try{
+  const oldVersion=djDataVersion();const saved=await runTransaction(db,async tx=>{const ref=doc(db,"appConfig","main"),snap=await tx.get(ref),raw=snap.data()?.optimization||{},o=djNormalizeOptimization(raw),next={...raw,...o,version:o.version+1};tx.set(ref,{optimization:next},{merge:true});return next;});
   appConfig.optimization=saved;djApplyDataGeneration(oldVersion);clearFastReads("config");void publicCache("main",appConfig);paint();toast("Student cache version "+saved.version+" published","ok");
  }catch(e){toast(e.message,"err");}};
  $("djInitRanking").onclick=async()=>{try{if(!await confirmAction("One-time ranking initialization reads historical rankings. Continue?"))return;await djInitializeExistingRanks();}catch(e){toast(e.message,"err");}};
- bindFastButtons(host);
+ bindFastButtons(host);bindFastButtons(migration);
 }
 
 async function sparkAdminBlocks(root,button,refresh=false){if(!root||!button)return;button.disabled=true;let scan=root._blockScan;if(refresh||!scan||scan.done)scan=root._blockScan={cursor:null,done:false,rows:new Map(),scanned:0};try{const page=await getDocsFromServer(query(collection(db,'securityActivity'),orderBy('updatedAt','desc'),...(scan.cursor?[startAfter(scan.cursor)]:[]),limit(50)));if(!root.isConnected)return;const nextScanned=scan.scanned+page.size,nextCursor=page.docs.at(-1),nextDone=page.size<50;const now=Date.now();const candidates=page.docs.filter(d=>{const b=automaticBlockState({},d.data(),now);return b.permanent||b.until>now;});const rows=await Promise.all(candidates.map(async d=>{const user=await getDocFromServer(doc(db,'users',d.id));return {uid:d.id,profile:user.data()||{},...automaticBlockState(user.data()||{},d.data(),now)};}));if(!root.isConnected)return;scan.scanned=nextScanned;scan.cursor=nextCursor;scan.done=nextDone;for(const row of rows)if(row.permanent||row.until>Date.now())scan.rows.set(row.uid,row);root.innerHTML=[...scan.rows.values()].filter(r=>r.permanent||r.until>Date.now()).map(r=>'<div class="dj-security-row"><div><b>'+esc(r.profile.name||r.uid)+'</b><p class="small">'+esc(r.uid)+' · '+(r.permanent?'Automatic permanent restriction':'Unblocks '+securityWhen(r.until))+'</p></div>'+securityViewButton(r.uid)+'</div>').join('')+'<p class="muted small">Checked '+scan.scanned+' security records. '+(scan.done?'End of records.':'Load older records to check more accounts.')+'</p>'+(!scan.rows.size?'<p>No active automatic restrictions in the records checked.</p>':'')+'<button type="button" class="btn btn-ghost" data-refresh-auto-blocks>Refresh from start</button>';root.querySelector('[data-refresh-auto-blocks]').onclick=()=>sparkAdminBlocks(root,button,true);securityBindProfiles(root);button.textContent=scan.done?'Refresh automatic blocks':'Load older security records';}catch(e){root.textContent='Could not load restrictions: '+e.message;}finally{button.disabled=false;}}
@@ -5561,7 +5785,7 @@ function uniqueQuestions(rows){const seen=new Set();return rows.filter(q=>{const
 async function readExtraBank(kind,id){
  const spec=extraCollection(kind),snapshot=await getDocFromServer(doc(db,'appConfig',spec.catalog)),dataMeta=snapshot.data()||{},meta=dataMeta.byId?.[id]|| (state.isAdmin?(dataMeta.sets||[]).find(x=>x.id===id):null);
  if(!meta)throw Error('Test unavailable. Ask admin to re-save this set if its access index is missing.');if(!state.isAdmin&&meta.isPublished!==true)throw Error('This set is unavailable.');await assertExperienceAccess(meta.access||'premium');
- const data=await memoRead('extra-bank:'+spec.bank+':'+id+':'+meta.version,async()=>{const bank=await getDocFromServer(doc(db,spec.bank,id));return bank.data();},PUBLIC_CACHE_TTL);if(!data||data.version!==meta.version)throw Error('This test changed. Reopen the test list.');const rows=validateImportRows(data.rows).map(r=>({...r,set:1})),sections=buildSets(rows)[0].sections;if(sections.some(s=>!s.questions.length))throw Error('This set needs all four sections.');for(const s of sections)for(const q of s.questions)Object.assign(q,{extraBankId:id,extraBankIdx:meta.idx,extraBankName:meta.name,extraAccess:meta.access||'premium',extraGroup:meta.group||'',extraVersion:meta.version});return {...meta,sections,aiId:kind==='ai'?id:null,extraId:id,source:spec.group||kind==='official'?'official':kind};
+ const data=await djPersistedRead(kind==='ai'?'ai':kind==='past'?'past':'questions',requireSession()+':extra-bank:'+spec.bank+':'+id+':'+meta.version,async()=>{const bank=await getDocFromServer(doc(db,spec.bank,id));return bank.data();});if(!data||data.version!==meta.version)throw Error('This test changed. Reopen the test list.');const rows=validateImportRows(data.rows).map(r=>({...r,set:1})),sections=buildSets(rows)[0].sections;if(sections.some(s=>!s.questions.length))throw Error('This set needs all four sections.');for(const s of sections)for(const q of s.questions)Object.assign(q,{extraBankId:id,extraBankIdx:meta.idx,extraBankName:meta.name,extraAccess:meta.access||'premium',extraGroup:meta.group||'',extraVersion:meta.version});return {...meta,sections,aiId:kind==='ai'?id:null,extraId:id,source:spec.group||kind==='official'?'official':kind};
 }
 
 function validateRawQuestion(raw){
@@ -5614,19 +5838,19 @@ function applyExperienceLabels(){const names=['Script & Vocabulary','Conversatio
 
 function mountCategoryEditor(){if($('categoryNameForm')||!$('extraKind'))return;const host=document.createElement('section');host.className='card mt-2';host.innerHTML='<h3>Category and section names</h3><p class="muted">Stable category IDs and section keys preserve existing questions and results. New AI / past sets are added with New set.</p><form id="categoryNameForm">'+Object.entries(GROUPS).map(([k,g])=>'<label>'+esc(k)+'<input class="input" name="'+k+'" value="'+esc(g.label)+'" maxlength="80" required></label>').join('')+SECTIONS.map(s=>'<label>'+s.key+'<input class="input" name="'+s.key+'" value="'+esc(s.name)+'" maxlength="80" required></label>').join('')+'<button class="btn btn-primary">Save names</button></form>';document.querySelector('.dj-management')?.append(host);$('categoryNameForm').onsubmit=async e=>{e.preventDefault();try{const f=e.target.elements,categoryNames={},sectionNames={};for(const k of Object.keys(GROUPS)){categoryNames[k]=f[k].value.trim();if(!categoryNames[k]||/[<>]/.test(categoryNames[k]))throw Error('Use plain text names.');}for(const s of SECTIONS){sectionNames[s.key]=f[s.key].value.trim();if(!sectionNames[s.key]||/[<>]/.test(sectionNames[s.key]))throw Error('Use plain text names.');}await setDoc(doc(db,'appConfig','experience'),{categoryNames,sectionNames},{merge:true});Object.assign(experienceConfig,{categoryNames,sectionNames});applyExperienceLabels();toast('Names saved','ok');}catch(error){toast(error.message,'err');}};}
 
-async function mountExtraReports(){if($('extraReportList'))return;const host=document.createElement('section');host.className='card mt-2';host.innerHTML='<h3>AI / Random question reports</h3><div id="extraReportList">Loading…</div>';$('adminContent')?.append(host);try{const snap=await getDocs(query(collection(db,'extraQuestionReports'),where('status','==','open'),limit(30)));if(!host.isConnected)return;$('extraReportList').innerHTML=snap.docs.map(d=>'<article class="card"><strong>'+esc(d.data().setName)+'</strong><p>'+esc(d.data().question)+'</p><p>'+esc(d.data().reason)+'</p><button class="btn btn-ghost" data-resolve-extra="'+esc(d.id)+'">Resolve</button></article>').join('')||'<p>No open reports.</p>';host.querySelectorAll('[data-resolve-extra]').forEach(b=>b.onclick=async()=>{try{await updateDoc(doc(db,'extraQuestionReports',b.dataset.resolveExtra),{status:'resolved',resolvedAt:serverTimestamp()});b.closest('article').remove();}catch(e){toast(e.message,'err');}});}catch(e){host.textContent=e.message;}}
+async function mountExtraReports(){if($('extraReportList'))return;const host=document.createElement('section');host.className='card mt-2';host.innerHTML='<h3>AI / Random question reports</h3><div id="extraReportList">Loading…</div>';$('adminContent')?.append(host);try{const snap=await memoRead("admin-extra-report:"+djDataVersion(),()=>getDocsFromServer(query(collection(db,'extraQuestionReports'),where('status','==','open'),limit(30))),5*60000);if(!host.isConnected)return;$('extraReportList').innerHTML=snap.docs.map(d=>'<article class="card"><strong>'+esc(d.data().setName)+'</strong><p>'+esc(d.data().question)+'</p><p>'+esc(d.data().reason)+'</p><button class="btn btn-ghost" data-resolve-extra="'+esc(d.id)+'">Resolve</button></article>').join('')||'<p>No open reports.</p>';host.querySelectorAll('[data-resolve-extra]').forEach(b=>b.onclick=async()=>{try{await updateDoc(doc(db,'extraQuestionReports',b.dataset.resolveExtra),{status:'resolved',resolvedAt:serverTimestamp()});djInvalidateAdminPages("admin-extra-report:");b.closest('article').remove();}catch(e){toast(e.message,'err');}});}catch(e){host.textContent=e.message;}}
 
-async function loadPastList(force=false){const s=experienceSession;if(!s||s.pastLoading||!force&&(s.pastLoaded||s.pastError))return;s.pastLoading=true;try{const snap=await getDocFromServer(doc(db,'appConfig','pastTests'));if(experienceSession!==s||state.screen!=='past-sets')return;s.past=canonicalExtraSets(snap.data()||{});s.pastLoaded=true;s.pastError='';}catch{s.pastError='Unable to load sets. Tap Refresh to retry.';}finally{s.pastLoading=false;if(experienceSession===s&&state.screen==='past-sets')render();}}
+async function loadPastList(force=false){const s=experienceSession;if(!s||s.pastLoading||!force&&((s.pastLoaded&&s.pastVersion===djContentKey('past','catalog:pastTests'))||s.pastError))return;s.pastLoading=true;try{const key=djContentKey('past','catalog:pastTests'),cached=state.isAdmin?null:await publicCache(key,undefined,Infinity);const shared=!cached&&!state.isAdmin?await djReadSmallSummary('past','pastTests'):null;const record=cached||{data:shared||(await getDocFromServer(doc(db,'appConfig','pastTests'))).data()||{},savedAt:Date.now()};if(!cached&&!state.isAdmin)await publicCache(key,{...record,data:djPublicExtraCatalog(record.data)});const data=record.data;if(experienceSession!==s||state.screen!=='past-sets')return;s.past=canonicalExtraSets(data);s.pastLoaded=true;s.pastVersion=key;s.pastCheckedAt=record.savedAt;s.pastError='';}catch{s.pastError='Unable to load sets. Tap Refresh to retry.';}finally{s.pastLoading=false;if(experienceSession===s&&state.screen==='past-sets')render();}}
 
-async function startPastMock(id){const uid=requireSession(),screen=state.screen;showPreparing('Past Mock Test','Preparing questions…');try{const set=await readExtraBank('past',id);if(state.user?.uid!==uid||state.screen!==screen)return;launchExtraExam(set);}catch(e){toast(e.message,'err');}finally{closeModal();}}
+async function startPastMock(id){if(!djIsTestShown('past'))return toast('Past mock tests are currently hidden.','warn');const uid=requireSession(),screen=state.screen;showPreparing('Past Mock Test','Preparing questions…');try{const set=await readExtraBank('past',id);if(state.user?.uid!==uid||state.screen!==screen)return;launchExtraExam(set);}catch(e){toast(e.message,'err');}finally{closeModal();}}
 
 function extraCollection(kind){return kind==='ai'?{catalog:'aiTests',bank:'aiMockTests',prefix:'ai_'}:kind==='past'?{catalog:'pastTests',bank:'pastQuestionBanks',prefix:'past_'}:{catalog:'officialExtras',bank:'officialExtraBanks',prefix:'official_',group:kind==='officialOct'?OCT:kind==='officialDec'?DEC:null};}
 
-async function loadAdditionalOfficialSets(force=false){const s=experienceSession;if(!s||s.officialLoading||!force&&(s.officialLoaded||s.officialError))return;s.officialLoading=true;try{const snap=await getDocFromServer(doc(db,'appConfig','officialExtras'));if(experienceSession!==s)return;s.official=snap.data()?.sets||[];s.officialLoaded=true;s.officialError='';}catch{s.officialError='Additional sets could not load. Tap Refresh.';}finally{s.officialLoading=false;if(experienceSession===s&&state.screen==='sets')mountAdditionalOfficialSets();}}
+async function loadAdditionalOfficialSets(force=false){const s=experienceSession;if(!s||s.officialLoading||!force&&((s.officialLoaded&&s.officialVersion===djContentKey('questions','catalog:officialExtras'))||s.officialError))return;s.officialLoading=true;try{const key=djContentKey('questions','catalog:officialExtras'),cached=state.isAdmin?null:await publicCache(key,undefined,Infinity);const shared=!cached&&!state.isAdmin?await djReadSmallSummary('questions','officialExtras'):null;const record=cached||{data:shared?.officialExtras||(await getDocFromServer(doc(db,'appConfig','officialExtras'))).data()||{},savedAt:Date.now()};if(!cached&&!state.isAdmin)await publicCache(key,{...record,data:djPublicExtraCatalog(record.data)});const data=record.data;if(experienceSession!==s)return;s.official=canonicalExtraSets(data);s.officialLoaded=true;s.officialVersion=key;s.officialCheckedAt=record.savedAt;s.officialError='';}catch{s.officialError='Additional sets could not load. Tap Refresh.';}finally{s.officialLoading=false;if(experienceSession===s&&state.screen==='sets')mountAdditionalOfficialSets();}}
 
 function mountAdditionalOfficialSets(){if(state.screen!=='sets')return;const main=document.querySelector('#app > .wrap');if(!main)return;void loadAdditionalOfficialSets();let host=$('additionalOfficialSets');if(!host){host=document.createElement('section');host.id='additionalOfficialSets';main.append(host);}const sets=(experienceSession?.official||[]).filter(s=>s.group===studentGroup()&&(s.isPublished||state.isAdmin));host.innerHTML=sets.map(s=>'<button type="button" class="set-card" data-extra-official="'+esc(s.id)+'"><span class="set-kana"><img class="app-brand-image" src="./icons/icon-512.png" alt="Dream Japan"></span><span class="set-info"><strong>'+esc(s.name)+'</strong><em>'+s.duration+' min · '+s.questionCount+' questions</em></span><span class="badge badge-info">'+(s.isPublished?(s.access==='free'?'Free':'Premium'):'Draft')+'</span></button>').join('')+(experienceSession?.officialError?'<p>'+esc(experienceSession.officialError)+'</p>':'')+'<button class="btn btn-ghost btn-sm" id="refreshOfficialExtras">Refresh additional sets</button>';host.querySelectorAll('[data-extra-official]').forEach(b=>b.onclick=()=>{modal('Official Mock Test','<p>The same section, timer and scoring rules apply.</p><label><input type="checkbox" id="agreeExtraOfficial"> I am ready to start.</label>',[{label:'Cancel',cls:'btn-ghost'},{label:'Start exam',keepOpen:true,onClick:()=>{if(!$('agreeExtraOfficial').checked)return toast('Confirm you are ready.','warn');void startAdditionalOfficial(b.dataset.extraOfficial);}}]);});$('refreshOfficialExtras').onclick=()=>loadAdditionalOfficialSets(true);}
 
-async function startAdditionalOfficial(id){const uid=requireSession(),screen=state.screen;showPreparing('Official Mock Test','Preparing questions…');try{const set=await readExtraBank('official',id);if(state.user?.uid!==uid||state.screen!==screen)return;launchExtraExam(set);}catch(e){toast(e.message,'err');}finally{closeModal();}}
+async function startAdditionalOfficial(id){if(!djIsTestShown(studentGroup()))return toast('This test is currently hidden.','warn');const uid=requireSession(),screen=state.screen;showPreparing('Official Mock Test','Preparing questions…');try{const set=await readExtraBank('official',id);if(state.user?.uid!==uid||state.screen!==screen)return;launchExtraExam(set);}catch(e){toast(e.message,'err');}finally{closeModal();}}
 
 async function saveAdditionalOfficialResult(result){
  const uid=requireSession(),latestRef=doc(db,'users',uid,'latestExtraOfficialResults',result.sourceId),rankRef=doc(db,'leaderboardAdditional',uid),attemptRef=doc(db,'users',uid,'extraResults',result.attemptId);
@@ -5648,12 +5872,36 @@ if(!deploymentReadOnly())void readAppConfig().then(updateInstallBanner).catch(()
 
 function deploymentReadOnly(){const mode=document.querySelector('meta[name="dream-japan-mode"]')?.content||'auto';if(mode==='preview')return true;if(mode==='live')return false;return !((location.origin==='https://deepakrajpant.github.io'&&/^\/Info(?:\/|$)/.test(location.pathname))||location.origin==='https://drpant.com.np');}
 function requireWritableDeployment(){if(deploymentReadOnly())throw Error('This preview is read-only. Enable live mode in index.html only after validating the rules, using a dedicated test account.');}
-async function setDoc(...args){requireWritableDeployment();return firebase_setDoc(...args);}
-async function updateDoc(...args){requireWritableDeployment();return firebase_updateDoc(...args);}
-async function addDoc(...args){requireWritableDeployment();return firebase_addDoc(...args);}
-async function deleteDoc(...args){requireWritableDeployment();return firebase_deleteDoc(...args);}
-function writeBatch(...args){const batch=firebase_writeBatch(...args),commit=batch.commit.bind(batch);batch.commit=async(...options)=>{requireWritableDeployment();return commit(...options);};return batch;}
-function runTransaction(database,callback,...options){return firebase_runTransaction(database,tx=>callback({get:tx.get.bind(tx),set:(...a)=>{requireWritableDeployment();return tx.set(...a);},update:(...a)=>{requireWritableDeployment();return tx.update(...a);},delete:(...a)=>{requireWritableDeployment();return tx.delete(...a);}}),...options);}
+function djWriteDomains(ref){
+ if(!state.isAdmin||!ref?.path)return [];
+ const [col,id]=ref.path.split('/');
+ if(col==='appConfig')return id==='mockTests'||id==='officialExtras'?['questions']:id==='aiTests'?['ai']:id==='pastTests'?['past']:id==='main'?['config']:[];
+ if(['jftoctnovset','jftdecjanset','officialExtraBanks'].includes(col))return ['questions'];
+ if(col==='aiMockTests')return ['ai'];if(col==='pastQuestionBanks')return ['past'];
+ if(col==='plans')return ['plans'];if(col==='appNotifications')return ['notices'];if(col==='publicReviews')return ['reviews'];
+ return [];
+}
+function djVersionFields(domains){return {contentVersions:Object.fromEntries([...domains].map(d=>[d,increment(1)]))};}
+function djSanitizeMainArgs(args){if(args[0]?.path==='appConfig/main'&&args[1]&&typeof args[1]==="object"){args=[...args];args[1]={...args[1]};delete args[1].contentVersions;delete args[1].summaryStatus;delete args[1].packStatus;delete args[1].publicContent;}return args;}
+async function djVersionedWrite(method,args){
+ requireWritableDeployment();args=djSanitizeMainArgs(args);const domains=djWriteDomains(args[0]);
+ if(!domains.length)return ({set:firebase_setDoc,update:firebase_updateDoc,delete:firebase_deleteDoc})[method](...args);
+ const batch=firebase_writeBatch(db);batch[method](...args);batch.set(doc(db,'appConfig','main'),djVersionFields(domains),{merge:true});await batch.commit();await djRefreshSmallSummaries(domains);
+}
+async function setDoc(...args){return djVersionedWrite('set',args);}
+async function updateDoc(...args){return djVersionedWrite('update',args);}
+async function addDoc(ref,data){requireWritableDeployment();const target=doc(ref);await setDoc(target,data);return target;}
+async function deleteDoc(...args){return djVersionedWrite('delete',args);}
+function writeBatch(...args){
+ const batch=firebase_writeBatch(...args),domains=new Set(),wrapped={};
+ for(const method of ['set','update','delete'])wrapped[method]=(...a)=>{a=djSanitizeMainArgs(a);djWriteDomains(a[0]).forEach(d=>domains.add(d));batch[method](...a);return wrapped;};
+ wrapped.commit=async(...options)=>{requireWritableDeployment();if(domains.size)batch.set(doc(db,'appConfig','main'),djVersionFields(domains),{merge:true});const result=await batch.commit(...options);await djRefreshSmallSummaries(domains);return result;};return wrapped;
+}
+async function runTransaction(database,callback,...options){let committedDomains=new Set();const value=await firebase_runTransaction(database,async tx=>{
+ const domains=new Set(),wrap={get:tx.get.bind(tx)};
+ for(const m of ['set','update','delete'])wrap[m]=(...a)=>{requireWritableDeployment();a=djSanitizeMainArgs(a);djWriteDomains(a[0]).forEach(d=>domains.add(d));tx[m](...a);return wrap;};
+ const result=await callback(wrap);if(domains.size)tx.set(doc(database,'appConfig','main'),djVersionFields(domains),{merge:true});committedDomains=domains;return result;
+ },...options);await djRefreshSmallSummaries(committedDomains);return value;}
 
 function openSuccessFeedback(){
  const session=experienceSession;if(!session||session.uid!==state.user?.uid)return;
@@ -5681,7 +5929,7 @@ function drawReferral(){const s=experienceSession,r=s?.referral;if(!r||!$('refer
 async function applyInviteLink(s){if(state.isAdmin||deploymentReadOnly())return;const code=djSessionStorage.getItem('pendingInvite');if(!code||s.applyingInvite)return;s.applyingInvite=true;try{const r=await experienceCall('ensureReferral');if(experienceSession!==s)return;s.referral=r;if(!r.locked&&!r.appliedCode&&r.code!==code){await experienceCall('applyReferral',{code});s.referral={...r,appliedCode:code};s.inviteApplied=true;toast('Your invitation was saved.','ok');}djSessionStorage.removeItem('pendingInvite');const url=new URL(location.href);url.searchParams.delete('invite');history.replaceState(history.state,'',url.href);}catch(e){if(!/offline|network|unavailable/i.test(e.message||''))djSessionStorage.removeItem('pendingInvite');toast(e.message,'warn');}finally{s.applyingInvite=false;}}
 function noticeEligible(n){return notificationVisible(n,experienceSession,state.profile,state.screen,Date.now());}
 
-function mountHomeNotices(){if(state.screen!=='home')return;const s=experienceSession,main=document.querySelector('.home-main');if(!s||!main)return;let host=$('homeNoticeCards');if(!host){host=document.createElement('section');host.id='homeNoticeCards';host.className='dj-home-notices';host.setAttribute('aria-label','Updates');const feedback=$('djFeedback');if(feedback)feedback.before(host);else main.append(host);}const rows=s.notifications.filter(n=>n.placement==='home'&&noticeEligible(n)).sort((a,b)=>securityMs(b.createdAt)-securityMs(a.createdAt));const sig=JSON.stringify(rows);if(host.dataset.signature===sig)return;host.dataset.signature=sig;host.hidden=!rows.length;host.innerHTML=rows.map(n=>'<article class="notice-'+(n.type==='invite'?'invite':n.type==='warning'?'warning':'announcement')+'">'+noticeCardBody(n)+'</article>').join('');bindNoticeButtons(host,rows);}
+function mountHomeNotices(){if(state.isAdmin){$('homeNoticeCards')?.remove();return;}if(state.screen!=='home')return;const s=experienceSession,main=document.querySelector('.home-main');if(!s||!main)return;let host=$('homeNoticeCards');if(!host){host=document.createElement('section');host.id='homeNoticeCards';host.className='dj-home-notices';host.setAttribute('aria-label','Updates');const feedback=$('djFeedback');if(feedback)feedback.before(host);else main.append(host);}const rows=s.notifications.filter(n=>n.placement==='home'&&noticeEligible(n)).sort((a,b)=>securityMs(b.createdAt)-securityMs(a.createdAt));const sig=JSON.stringify(rows);if(host.dataset.signature===sig)return;host.dataset.signature=sig;host.hidden=!rows.length;host.innerHTML=rows.map(n=>'<article class="notice-'+(n.type==='invite'?'invite':n.type==='warning'?'warning':'announcement')+'">'+noticeCardBody(n)+'</article>').join('');bindNoticeButtons(host,rows);}
 
 
 
@@ -5757,20 +6005,20 @@ document.addEventListener('visibilitychange',()=>{if(!document.hidden)djRecoverO
 function examAccessAllowed(set){if(state.isAdmin)return true;if(!state.user||securityIsBlocked(state.profile))return false;if(Number(set.idx)<=12)return visibleSet(set.idx)&&canUseSet(set.idx);return set.isPublished!==false&&(set.access==='free'||hasPremium());}
 function canonicalExtraSets(data){const listed=Array.isArray(data.sets)?data.sets:[],byId=data.byId||{};if(state.isAdmin)return listed;return Object.entries(byId).map(([id,m])=>({...listed.find(s=>s.id===id),...m,id})).filter(s=>s.isPublished===true);}
 function clearQuestionFilterResults(){questionLoadId++;state._allQs=[];state._visibleQs=[];state._questionsFilterReady=false;if($('questionsList'))$('questionsList').innerHTML='<p class="muted center">Choose group, set and section, then Apply filters to load questions.</p>';if($('qCount'))$('qCount').textContent='Questions have not been loaded.';}
-async function activateApprovedRequest(rid,uid){if(!state.isAdmin||adminTab!=='students')return;if(!await confirmAction('Confirm that payment is verified and activate this approved request? Premium and any eligible invite credits will be applied once.'))return;if(await safeAction('adminMembership',{action:'activate',rid,uid})){clearFastReads('approved-payment:'+uid);toast('Premium activated','ok');void updatePendingCount();loadStudents();}}
+async function activateApprovedRequest(rid,uid){const actor=state.user?.uid,generation=authGeneration;if(!actor||!state.isAdmin||adminTab!=='students')return;if(!await confirmAction('Confirm that payment is verified and activate this approved request? Premium and any eligible invite credits will be applied once.')||state.user?.uid!==actor||authGeneration!==generation||!state.isAdmin)return;if(await safeAction('adminMembership',{action:'activate',rid,uid})&&state.isAdmin&&state.user?.uid===actor&&authGeneration===generation){clearFastReads('approved-payment:'+uid);toast('Premium activated','ok');djPaintRequestDecision(rid,'approved','active');loadStudents();}}
 function normalizeRandomBank(bank,id,idx){for(const s of bank.sections)for(const q of s.questions){q.id=q.id||q.section+':'+q.originalIndex;q.extraBankId=id;q.extraBankIdx=idx;}return bank;}
 async function loadRandomOfficialSource(source){if(source.kind!=='original')return normalizeRandomBank(await readExtraBank('official',source.id),source.id,source.idx);await ensureSetAccess(source.idx);const rows=await readSetRows(source.idx),bank=examSet(source.idx,rows);return normalizeRandomBank({...bank,version:Number(setMeta(source.idx).version)||0},source.id,source.idx);}
 async function randomSourceSignature(bank,ids){const questions=bank.sections.flatMap(s=>s.questions),rows=ids.map(id=>{const q=questions.find(q=>q.id===id);if(!q)throw Error('A source question changed or is missing.');return [id,q.q,q.p||'',q.img||'',q.au||'',q.o,q.a];}).sort((a,b)=>String(a[0]).localeCompare(String(b[0])));const digest=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(JSON.stringify(rows)));return [...new Uint8Array(digest)].map(b=>b.toString(16).padStart(2,'0')).join('');}
 function renderExperienceAdmin(){const t=document.createElement('template');t.innerHTML=renderExperienceAdminContent();const root=document.createElement('div');root.className='admin-feature-grid';for(const section of [...t.content.children]){const title=section.querySelector('h3')?.textContent||'Management',feature=section.classList.contains('dj-management')?'sets':section.querySelector('#notificationForm')?'notifications':section.querySelector('#feedbackQueue')?'reviews':section.querySelector('#loadRewards')?'rewards':'policy';const details=document.createElement('details');details.className='admin-feature-panel';details.dataset.feature=feature;const summary=document.createElement('summary');summary.textContent=title;details.append(summary,section);root.append(details);}return root.outerHTML;}
 function bindExperiencePanels(){
- const loaders={sets:loadAdminAI,notifications:loadAdminNotices,reviews:loadReviewQueue};
+ const loaders={sets:()=>loadAdminAI(),notifications:force=>loadAdminNotices(force),reviews:force=>loadReviewQueue(false,force)};
  for(const panel of document.querySelectorAll('details[data-feature]')){
   const feature=panel.dataset.feature,loader=loaders[feature];
   if(!loader)continue; // Policy, rewards and credit audit expose explicit buttons only.
   const load=async(force=false)=>{
    if(!state.isAdmin||state.screen!=="admin"||adminTab!=="experience"||!panel.isConnected||!panel.open||panel.dataset.loading==="true"||(!force&&panel.dataset.loaded==="true"))return;
    panel.dataset.loading="true";
-   try{await loader();panel.dataset.loaded="true";}finally{delete panel.dataset.loading;}
+   try{await loader(force);panel.dataset.loaded="true";}finally{delete panel.dataset.loading;}
   };
   // A closed panel never loads on initial render, or on closing/reopening after its first load.
   panel.ontoggle=()=>{if(panel.open)void load(false);};
@@ -5954,4 +6202,183 @@ function djConfirmBulkPreview(rows){
   modal("Review premium removal",'<p>Remove current Premium access for '+rows.length+' matched active students? Existing student records and payments remain. Changed memberships will be skipped.</p><ul style="max-height:45vh;overflow:auto">'+details+'</ul>'+(rows.length>100?'<p>'+ (rows.length-100)+' more matching students not shown. Export the matching list to review them before proceeding.</p>':""),[{label:"Cancel",cls:"btn-ghost",onClick:()=>finish(false)},{label:"Remove "+rows.length+" Premium memberships",cls:"btn-danger",onClick:()=>finish(true)}]);
   observer=new MutationObserver(()=>{if(!$("modal").classList.contains("show"))finish(false);});observer.observe($("modal"),{attributes:true,attributeFilter:["class"]});
  });
+}
+
+/* v6.7: versioned, bounded read-only materialized views. Source documents remain canonical. */
+function djContentPackId(group,access){return group+"_"+access;}
+
+async function djReadQuestionPack(group,access){
+ if(state.isAdmin||!state.user)return null;
+ if(access==="premium"&&!hasPremium())return null;
+ const version=djContentVersion("questions"),packId=djContentPackId(group,access);if(!version||appConfig.packStatus?.version!==version||appConfig.packStatus?.oversized?.includes(packId))return null;
+ const uid=requireSession(),key=uid+":"+group+":"+access;
+ const packed=await djPersistedRead("questions",key,async()=>{
+  const snap=await getDocFromServer(doc(db,"questionPacks",packId)),d=snap.data();
+  // A confirmed absent pack can use the old canonical bank. Quota, permission or
+  // network failures must propagate: never cascade into every legacy document.
+  if(!d)return {unavailable:true};
+  if(d.version!==version||d.access!==access||state.user?.uid!==uid)throw Error('Question bank changed. Reopen the tests.');
+  if(d.available!==true)return {unavailable:true};
+  const obj=JSON.parse(d.payload);if(!obj||typeof obj!=="object"||!obj.original||!obj.additional)throw Error('Question bank is invalid. Ask admin to Update All Sets.');
+  return obj;
+ });
+ return packed?.unavailable?null:packed;
+}
+
+async function djReadSmallSummary(domain,id){
+ const version=djContentVersion(domain),entry=appConfig.publicContent?.[domain];
+ if(entry?.version===version&&typeof entry.payload==="string"&&entry.payload){
+  try{return JSON.parse(entry.payload);}catch{ /* Canonical fallback remains available. */ }
+ }
+ // Older live documents from v6.7.0 remain readable until an admin builds main.publicContent.
+ if(!["plans","notices","reviews"].includes(domain)||appConfig.summaryStatus?.[domain]!==version)return null;
+ try{const d=(await getDocFromServer(doc(db,"contentSummaries",id))).data();return d?.version===version?JSON.parse(d.payload):null;}catch(e){
+  if(["resource-exhausted","permission-denied","unavailable","deadline-exceeded"].includes(e.code))throw e;return null;
+ }
+}
+function djPackPayload(object){
+ const payload=JSON.stringify(object);
+ return new TextEncoder().encode(payload).length<=700000?payload:null;
+}
+async function djUpdateAllSets(){
+ if(!state.isAdmin)throw Error("Admin access required.");requireWritableDeployment();
+ if(!await confirmAction("Build compact question banks from all published official tests? This is an on-demand read and writes only new summary documents; existing sets and results stay unchanged."))return;
+ const [mainSnap,catSnap,extraSnap]=await Promise.all([getDocFromServer(doc(db,"appConfig","main")),getDocFromServer(catalogRef()),getDocFromServer(doc(db,"appConfig","officialExtras"))]);
+ const current=mainSnap.data()||{},cat=catSnap.data()||{legacySplit:false,sets:{}},extra=extraSnap.data()||{};
+ const version=djContentVersion("questions",current),planVersion=djContentVersion("plans",current);
+ const packs=new Map();
+ for(const group of [...GROUP_IDS,"allQuestions"])for(const access of ["free","premium"])packs.set(djContentPackId(group,access),{original:{},additional:{}});
+ const include=(group,access,kind,id,entry)=>{for(const g of [group,"allQuestions"]){if(!GROUPS[group])continue;packs.get(djContentPackId(g,"premium"))[kind][id]=entry;if(access==="free")packs.get(djContentPackId(g,"free"))[kind][id]=entry;}};
+ let legacy=null,sourceCount=0;
+ for(const idx of ALL_SET_IDS){
+ const meta={...defaultSets[idx],...cat.sets?.[setKey(idx)]};if(!meta.isPublished||meta.deleted)continue;
+ let rows;
+ if(groupFor(idx)===OCT&&!cat.legacySplit){legacy ||=rowList((await getDocFromServer(doc(db,QUESTIONS_DOC))).data());rows=legacy.filter(r=>r.set===idx);}
+ else {const data=(await getDocFromServer(bankRef(idx))).data();if(!data||data.version!==meta.version)throw Error("Set "+idx+" changed or has no matching bank; retry.");rows=rowList(data);}
+ include(groupFor(idx),groupFor(idx)===OCT&&!cat.legacySplit?"premium":meta.access,"original",idx,{version:Number(meta.version)||0,rows});sourceCount++;
+ }
+ for(const m of Object.values(extra.byId||{})){
+ if(!m.isPublished||!GROUPS[m.group]||!m.id)continue;
+ const data=(await getDocFromServer(doc(db,"officialExtraBanks",m.id))).data();
+ if(!data||data.version!==m.version)throw Error("Additional set changed: "+m.id);
+ const rows=validateImportRows(data.rows).map(r=>({...r,set:1})),sections=buildSets(rows)[0].sections;
+ for(const sec of sections)for(const q of sec.questions)Object.assign(q,{extraBankId:m.id,extraBankIdx:m.idx,extraBankName:m.name,extraAccess:m.access||"premium",extraGroup:m.group,extraVersion:m.version});
+ include(m.group,m.access,"additional",m.id,{version:m.version,questions:sections.flatMap(sec=>sec.questions)});sourceCount++;
+ }
+ const next=version+1,nextPlans=planVersion+1,oversized=[];
+ const sourceCatalog=cat.sets||{},sourceExtras=extra.byId||{};
+ const metadataSize=new TextEncoder().encode(JSON.stringify({sourceCatalog,sourceExtras})).length;
+ const prepared=[...packs].map(([id,obj])=>{const candidate=djPackPayload(obj),payload=candidate&&new TextEncoder().encode(candidate).length+metadataSize*2<850000?candidate:null;if(!payload)oversized.push(id);return {id,payload};});
+ requireWritableDeployment();await firebase_runTransaction(db,async tx=>{
+ const ref=doc(db,"appConfig","main"),[mainNow,catalogNow,extrasNow]=await Promise.all([tx.get(ref),tx.get(catalogRef()),tx.get(doc(db,"appConfig","officialExtras"))]),live=mainNow.data()||{};
+ if(JSON.stringify(catalogNow.data()?.sets||{})!==JSON.stringify(sourceCatalog)||Boolean(catalogNow.data()?.legacySplit)!==Boolean(cat.legacySplit)||JSON.stringify(extrasNow.data()?.byId||{})!==JSON.stringify(sourceExtras))throw Error("Set metadata changed during generation. Retry.");
+ if(djContentVersion("questions",live)!==version||djContentVersion("plans",live)!==planVersion)throw Error("Changes were saved during generation. Run Update All Sets again.");
+ for(const {id,payload} of prepared)tx.set(doc(db,"questionPacks",id),{version:next,access:id.endsWith("_premium")?"premium":"free",available:payload!==null,payload:payload??"",sourceCatalog:payload?sourceCatalog:{},sourceExtras:payload?sourceExtras:{},legacySplit:Boolean(cat.legacySplit),updatedAt:serverTimestamp()});
+ tx.set(ref,{contentVersions:{questions:next,plans:nextPlans},packStatus:{version:next,updatedAt:serverTimestamp(),oversized,sourceCount}},{merge:true});
+ });
+ await djRefreshSmallSummaries(new Set(["questions","ai","past","plans","reviews","notices"]));
+ const latest=(await getDocFromServer(doc(db,"appConfig","main"))).data()||{};djAcceptMainConfig(latest);void publicCache("main",latest);
+ toast("Updated "+sourceCount+" official sets"+(oversized.length?"; oversized banks use original documents.":". Compact banks ready."),"ok");
+}
+function djMountPackUpdate(){
+ const panel=document.getElementById("djMockSettingsPanel");if(!panel||panel.querySelector("#djUpdateAllSets"))return;
+ const el=document.createElement("div");el.className="card mt-2";el.innerHTML='<button type="button" class="btn btn-primary" id="djUpdateAllSets">Update All Sets</button><p class="muted small">Build compact official question banks. Free and Premium stay separate. Existing data is preserved; oversized banks use original sets.</p>';
+ panel.append(el);el.querySelector("button").onclick=async()=>{try{await djUpdateAllSets();}catch(e){toast(e.message,"err");}};bindFastButtons(el);
+}
+
+function djNoticeCacheRow(d){const n=d.data();return {...n,id:d.id,startsAt:securityMs(n.startsAt)||null,expiresAt:securityMs(n.expiresAt)||null,createdAt:securityMs(n.createdAt)||null,updatedAt:securityMs(n.updatedAt)||null};}
+
+// Only public presentation fields are copied. Private identities, drafts, user notes,
+// targeted notices, admin audit data and question/answer bodies remain canonical.
+function djPublicText(value,max){
+ return typeof value==="string"?value.slice(0,max):"";
+}
+function djPublicReview(row){
+ const name=djPublicText(row.name,80).replace(/[\w.+-]+@[\w.-]+\.[a-z]{2,}/gi,"[email hidden]");
+ const text=djPublicText(row.text,2000).replace(/[\w.+-]+@[\w.-]+\.[a-z]{2,}/gi,"[email hidden]");
+ const rating=Number(row.rating);
+ return name&&text&&Number.isInteger(rating)&&rating>=1&&rating<=5?{name,text,rating}:null;
+}
+function djPublicPlan(id,row){
+ if(row.active===false||typeof row.name!=="string"||!Number.isFinite(Number(row.price))||Number(row.price)<0||!Number.isInteger(Number(row.days))||Number(row.days)<1)return null;
+ return {id:String(id),name:djPublicText(row.name,200),price:Number(row.price),days:Number(row.days),active:true,benefits:Array.isArray(row.benefits)?row.benefits.filter(v=>typeof v==="string").map(v=>v.slice(0,4000)):[]};
+}
+function djPublicNotice(d){
+ const n=djNoticeCacheRow(d);
+ if(n.targetUid!=="all"||n.active!==true||(n.audience&&n.audience!=="all"))return null;
+ return {id:String(n.id),targetUid:"all",active:true,audience:"all",title:djPublicText(n.title,120),message:djPublicText(n.message,4000),
+  type:djPublicText(n.type,32)||"announcement",screen:djPublicText(n.screen,32)||"all",placement:djPublicText(n.placement,32)||"center",trigger:djPublicText(n.trigger,32)||"manual",
+  displaySeconds:Number(n.displaySeconds)||0,repeatHours:Number(n.repeatHours)||0,startsAt:n.startsAt,expiresAt:n.expiresAt,createdAt:n.createdAt,updatedAt:n.updatedAt,revision:djPublicText(n.revision,128),closeable:n.closeable!==false};
+}
+function djPublicSetMeta(id,m){
+ if(!m||m.isPublished!==true||m.deleted===true||typeof m.name!=="string"||!Number.isSafeInteger(Number(m.idx))||m.access!=null&&!["free","premium"].includes(m.access))return null;
+ const out={id:String(id),idx:Number(m.idx),name:djPublicText(m.name,100),isPublished:true,access:m.access||"premium",version:Number(m.version)||0,duration:Number(m.duration)||60,
+  totalMarks:Number(m.totalMarks)||250,passMarks:Number(m.passMarks)||0,questionCount:m.questionCount!=null&&Number.isFinite(Number(m.questionCount))?Number(m.questionCount):null};
+ if(GROUPS[m.group])out.group=m.group;
+ return out;
+}
+function djPublicExtraCatalog(data){
+ const byId={};
+ for(const [id,m] of Object.entries(data?.byId||{})){const row=djPublicSetMeta(id,m);if(row)byId[id]=row;}
+ return {sets:Object.values(byId),byId};
+}
+function djPublicOriginalCatalog(data){
+ const sets={};
+ for(const idx of ALL_SET_IDS){
+  const m={...defaultSets[idx],...data?.sets?.[setKey(idx)]};
+  const row=djPublicSetMeta(setKey(idx),m);
+  sets[setKey(idx)]=row?{...row,group:groupFor(idx),number:Number(m.number)||setNumber(idx),order:Number(m.order)||setNumber(idx),kana:djPublicText(m.kana,30),deleted:false}:
+   {idx,group:groupFor(idx),isPublished:false,access:"premium",version:Number(m.version)||0,deleted:!!m.deleted};
+ }
+ return {legacySplit:!!data?.legacySplit,sets};
+}
+async function djBuildMainPublicContent(domain){
+ if(domain==="plans"){
+  const snap=await getDocsFromServer(collection(db,"plans"));
+  return snap.docs.map(d=>djPublicPlan(d.id,d.data())).filter(Boolean).sort((a,b)=>a.price-b.price);
+ }
+ if(domain==="notices"){
+  const snap=await getDocsFromServer(query(collection(db,"appNotifications"),where("targetUid","==","all"),where("active","==",true),limit(100)));
+  const rows=snap.docs.map(djPublicNotice).filter(Boolean);
+  return {rows,hasScopedNotices:rows.length!==snap.docs.length};
+ }
+ if(domain==="reviews"){
+  const snap=await getDocsFromServer(query(collection(db,"publicReviews"),orderBy("publishedAt","desc"),limit(12)));
+  return snap.docs.map(d=>djPublicReview(d.data())).filter(Boolean);
+ }
+ if(domain==="ai"||domain==="past")return djPublicExtraCatalog((await getDocFromServer(doc(db,"appConfig",domain==="ai"?"aiTests":"pastTests"))).data()||{});
+ if(domain==="questions"){
+  const [c,e]=await Promise.all([getDocFromServer(catalogRef()),getDocFromServer(doc(db,"appConfig","officialExtras"))]);
+  return {catalog:djPublicOriginalCatalog(c.data()||{}),officialExtras:djPublicExtraCatalog(e.data()||{})};
+ }
+ return null;
+}
+async function djRefreshSmallSummaries(domains){
+ if(!state.isAdmin||deploymentReadOnly())return;
+ const requested=["plans","notices","reviews","questions","ai","past"].filter(d=>domains.has?.(d)||domains.includes?.(d));
+ if(!requested.length)return;
+ const ref=doc(db,"appConfig","main");
+ try{
+  const main=(await getDocFromServer(ref)).data()||{},prepared={};
+  // Parallel independent small public lists, one main read and one compare/merge transaction.
+  await Promise.all(requested.map(async domain=>{
+   try{
+    const value=await djBuildMainPublicContent(domain),payload=JSON.stringify(value);
+    if(typeof payload==="string"&&new TextEncoder().encode(payload).length<=250000)prepared[domain]={version:djContentVersion(domain,main),payload};
+   }catch(e){console.warn("Public summary refresh deferred",domain,e.code||e.message);}
+  }));
+  if(!Object.keys(prepared).length)return;
+  await firebase_runTransaction(db,async tx=>{
+   const current=(await tx.get(ref)).data()||{},combined={...(current.publicContent||{})},patch={};
+   for(const [domain,entry] of Object.entries(prepared)){
+    if(djContentVersion(domain,current)!==entry.version||JSON.stringify(combined[domain])===JSON.stringify(entry))continue;
+    const next={...combined,[domain]:entry};
+    // Firestore's document size limit is 1 MiB. Keep a wide margin for
+    // existing settings, indexes and serialization overhead; fallback to sources if oversized.
+    if(new TextEncoder().encode(JSON.stringify({...current,publicContent:next})).length>650000)continue;
+    combined[domain]=entry;patch[domain]=entry;
+   }
+   if(Object.keys(patch).length)tx.set(ref,{publicContent:patch},{merge:true});
+  });
+ }catch(e){console.warn("Public summary refresh deferred; original data remains usable",e.code||e.message);}
 }
