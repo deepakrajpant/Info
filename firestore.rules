@@ -174,7 +174,12 @@ function validDirectoryFields(d){
       && !('directoryStudent' in resource.data) && validDirectoryFields(request.resource.data))
     || (owner(uid) && resource.data.status == 'active'
       && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['lastSeen'])
-      && request.resource.data.lastSeen == request.time);
+      && request.resource.data.lastSeen == request.time)
+    || (owner(uid) && resource.data.status == 'active'
+      && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['lastSeen','lastLogin'])
+      && request.resource.data.lastSeen == request.time
+      && request.resource.data.lastLogin == request.time)
+    || initLiveRankingAlias(uid);
    allow delete: if admin();
    match /results/{attemptId} {
     allow read: if owner(uid) || admin();
@@ -325,6 +330,56 @@ match /leaderboard/{uid} {
    allow write: if admin();
   }
   match /rankingSnapshots/top20 { allow get: if signedIn(); allow create, update: if admin() && request.resource.data.keys().hasOnly(['rows','updatedAt','schemaVersion']) && request.resource.data.rows is list && request.resource.data.rows.size() <= 20 && request.resource.data.schemaVersion == 1 && request.resource.data.updatedAt == request.time; allow list, delete: if false; }
+  // v6.7.8: one new leaderboard document, with an immutable public alias
+  // kept in the existing private student profile. No alias collections.
+  function liveRankBoardPath(){return /databases/$(database)/documents/rankingSnapshots/liveV1;}
+  function validLiveRankKey(key){return key is string && key.matches('^[a-f0-9]{32}$');}
+  function initLiveRankingAlias(uid){
+   let alias=request.resource.data.get('leaderboardAlias','');
+   let board=liveRankBoardPath();
+   return owner(uid) && activeAccount()
+    && !('leaderboardAlias' in resource.data)
+    && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['leaderboardAlias'])
+    && validLiveRankKey(alias)
+    && (!exists(board) || !(alias in get(board).data.entries))
+    && alias in getAfter(board).data.entries;
+  }
+  function liveRankRowValid(uid,row){
+   let a=sparkGroupRank(uid,'leaderboard');
+   let b=sparkGroupRank(uid,'leaderboardDecJan');
+   let count=a.setCount+b.setCount;
+   let points=math.round(a.averagePercentage*a.setCount)+math.round(b.averagePercentage*b.setCount);
+   let average=count>0 ? math.round(points*100.0/count)/100.0 : 0;
+   return row is map
+    && row.keys().hasOnly(['name','averagePercentage','setCount','totalTimeUsed'])
+    && row.name is string && row.name.size() <= 80 && row.name.matches('[^@]*')
+    && (row.name == a.get('name','Student') || row.name == b.get('name','Student') || row.name == 'Student')
+    && row.averagePercentage is number && row.averagePercentage >= 0 && row.averagePercentage <= 100
+    && row.setCount is int && row.setCount > 0 && row.setCount <= 12
+    && row.totalTimeUsed is number && row.totalTimeUsed >= 0
+    && row.averagePercentage >= average-0.000001 && row.averagePercentage <= average+0.000001
+    && row.setCount == count && row.totalTimeUsed == a.totalTimeUsed+b.totalTimeUsed;
+  }
+  function liveRankingProjectionValid(isCreate){
+   let uid=request.auth.uid;
+   let alias=getAfter(/databases/$(database)/documents/users/$(uid)).data.leaderboardAlias;
+   let data=request.resource.data;
+   return validLiveRankKey(alias)
+    && data.keys().hasOnly(['schemaVersion','updatedAt','entries'])
+    && data.schemaVersion == 1 && data.updatedAt == request.time
+    && data.entries is map && data.entries.size() <= 1000
+    && alias in data.entries
+    && (isCreate ? data.entries.keys().hasOnly([alias])
+     : data.diff(resource.data).affectedKeys().hasOnly(['updatedAt','entries'])
+       && data.entries.diff(resource.data.entries).affectedKeys().hasOnly([alias]))
+    && liveRankRowValid(uid,data.entries[alias]);
+  }
+  match /rankingSnapshots/liveV1 {
+   allow get: if signedIn();
+   allow list,delete: if false;
+   allow create: if signedIn() && !admin() && activeAccount() && liveRankingProjectionValid(true);
+   allow update: if signedIn() && !admin() && activeAccount() && liveRankingProjectionValid(false);
+  }
   match /leaderboardCombined/{uid} { allow get: if signedIn(); allow list: if admin() || (signedIn() && request.query.limit <= 20); allow create, update: if (admin() || (owner(uid) && activeAccount())) && sparkCombinedValid(uid,request.resource.data); allow delete: if admin(); }
   match /aiMockTests/{id} { allow get: if admin() || extraBankOpen('aiTests',id); allow list, write: if admin(); }
   match /pastQuestionBanks/{id} { allow get: if admin() || extraBankOpen('pastTests',id); allow list, write: if admin(); }
