@@ -1,0 +1,6 @@
+Dream Japan v6.7.22 — SAIFU spelling and official mock-test catalog caching
+Website update: copy index.html, script.js, sw.js, mock-test-defaults.json to the repository root.
+Both December–January and October–November use the same versioned catalog cache for student-facing views, including admin. Cached catalog displays immediately; any older IndexedDB-only cache is hydrated before the initial list. A current appConfig summary is also usable without an extra database read. A missing/new-version catalog may be read once. Published additional-set catalogs are cached too; manual Refresh additional sets is the explicit fresh-read path.
+The historical SIFU spelling of December–January Set 1 is displayed as SAIFU; set_7 ID, existing results, and other custom names are preserved. This does not write to the live database.
+Question-bank cache, Premium/security verification at exam start, results, and Firebase Rules are unchanged. v6.7.10 full Rules candidate supplied previously remains applicable. Do not replace already-current rules. Test login, set lists, names, version changes, hide/show, and exam start on the test website before production.
+Local mocked/static regressions: 29 suites passed; live Firebase and actual browser login not validated.

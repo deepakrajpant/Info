@@ -1,6 +1,6 @@
 /* ============================================================
    Dream Japan — JFT Mock Test (3-file SPA)
-   v6.7.21 — Matching student-facing admin preview
+   v6.7.22 — Cache-first official set lists
    ============================================================ */
 import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-app.js";
 import {
@@ -104,7 +104,7 @@ const SET_NAMES = [
 
 const GROUPS = {
   jftoctnovset: {label:"October – November", first:1, names:SET_NAMES.map(set => set.name), leaderboard:"leaderboard"},
-  jftdecjanset: {label:"December – January", first:7, names:["SIFU","OKIMAS","KUTCHUSITA","KUROI","KHUDAMONO","JITENSYA"], leaderboard:"leaderboardDecJan"}
+  jftdecjanset: {label:"December – January", first:7, names:["SAIFU","OKIMAS","KUTCHUSITA","KUROI","KHUDAMONO","JITENSYA"], leaderboard:"leaderboardDecJan"}
 };
 const GROUP_IDS = Object.keys(GROUPS);
 const [OCT, DEC] = GROUP_IDS;
@@ -124,7 +124,11 @@ const groupSetIds = group => ALL_SET_IDS.filter(idx => groupFor(idx) === group);
 const catalogRef = () => doc(db, "appConfig", "mockTests");
 const bankRef = idx => doc(db, groupFor(idx), setKey(idx));
 let catalog = {legacySplit:false, sets:{}};
-const setMeta = idx => ({...defaultSets[idx], ...catalog.sets?.[setKey(idx)]});
+const setMeta = idx => {
+ const meta={...defaultSets[idx], ...catalog.sets?.[setKey(idx)]};
+ if(idx===7&&String(meta.name||"").trim().toUpperCase()==="SIFU")meta.name="SAIFU";
+ return meta;
+};
 const groupSets = group => groupSetIds(group).map(setMeta).sort((a, b) => a.order - b.order || a.number - b.number);
 const groupOptions = selected => GROUP_IDS.map(group =>
   `<option value="${group}" ${group === selected ? "selected" : ""}>${GROUPS[group].label}</option>`).join("");
@@ -244,19 +248,42 @@ async function djPersistedRead(domain,key,loader){
 }
 async function readCatalog(fresh = false) {
   const key=djContentKey("questions","catalog");
+  const actor=state.user?.uid,role=state.isAdmin;
+  if(!fresh&&djHydrateCatalogDisplay())return catalog;
   const next = await memoRead(fresh ? "catalog-server" : key, async () => {
-    if (!fresh&&!state.isAdmin) {
+    if (!fresh) {
       const cached = await publicCache(key,undefined,Infinity);
       if (cached) return cached;
+      const shared=await djReadSmallSummary("questions","catalog");
+      if(shared?.catalog)return shared.catalog;
     }
-    const shared=!fresh&&!state.isAdmin?await djReadSmallSummary("questions","catalog"):null;
-    const value = shared?.catalog || (await getDocFromServer(catalogRef())).data() || {legacySplit:false, sets:{}};
-    if (fresh) clearFastReads("catalog");
-    if(!state.isAdmin)void publicCache(key,djPublicOriginalCatalog(value));
-    return value;
-  }, 0);
+    return (await getDocFromServer(catalogRef())).data() || {legacySplit:false, sets:{}};
+  }, fresh?0:Infinity);
+  if(state.user?.uid!==actor||state.isAdmin!==role||key!==djContentKey("questions","catalog")){
+    if(fresh)throw Error("Question access changed. Try again.");
+    return catalog;
+  }
   catalog = next;
+  djSaveCatalogDisplay(key,next);
   return next;
+}
+let djCatalogDisplayKey="";
+function djHydrateCatalogDisplay(){
+ const key=djContentKey("questions","catalog");
+ if(djCatalogDisplayKey===key)return true;
+ let data=null;
+ try{const saved=JSON.parse(djLocalStorage.getItem("dj_official_catalog_display")||"null");if(saved?.key===key&&saved.data?.sets)data=saved.data;}catch{}
+ if(!data){
+  try{const entry=appConfig.publicContent?.questions;if(entry?.version===djContentVersion("questions")&&typeof entry.payload==="string")data=JSON.parse(entry.payload)?.catalog;}catch{}
+ }
+ if(!data?.sets)return false;
+ catalog=djPublicOriginalCatalog(data);djCatalogDisplayKey=key;return true;
+}
+function djSaveCatalogDisplay(key,data){
+ const safe=djPublicOriginalCatalog(data);
+ djCatalogDisplayKey=key;
+ try{const previous=JSON.parse(djLocalStorage.getItem("dj_official_catalog_display")||"null");if(previous?.key!==key||JSON.stringify(previous.data)!==JSON.stringify(safe))djLocalStorage.setItem("dj_official_catalog_display",JSON.stringify({key,data:safe}));}catch{}
+ void publicCache(key,safe);
 }
 
 function visibleSet(idx) {
@@ -1233,6 +1260,7 @@ function renderPastSets(){
 
 function renderSets() {
   const group = studentGroup();
+  if(!djHydrateCatalogDisplay()&&!Object.keys(catalog.sets||{}).length)return topbarHTML()+'<main class="wrap page-space"><button class="btn btn-ghost btn-sm" data-go="home">← Back</button><h2>'+esc(GROUPS[group].label)+' Mock Tests</h2><p class="muted" role="status">Loading saved sets…</p></main>'+bottomNavHTML("tests");
   return `${topbarHTML()}<div class="wrap" style="padding-top:16px;padding-bottom:80px">
     <button class="btn btn-ghost btn-sm mb-2" data-go="home">← Back</button>
     <h2 class="mb-2">${GROUPS[group].label} Mock Tests</h2>
@@ -1940,7 +1968,7 @@ function cachedCatalog(next) {
   clearFastReads("catalog","catalog-server","admin-catalog");
   loadedViews.delete(`${state.user?.uid}:catalog`);
   for (const key of fastReads.keys()) if (key.includes(":stat:statQuestions")) fastReads.delete(key);
-  void publicCache(djContentKey("questions","catalog"), next);
+  djSaveCatalogDisplay(djContentKey("questions","catalog"),next);
   questionCache.clear();
 }
 
@@ -6496,7 +6524,7 @@ async function startPastMock(id){if(!djIsTestShown('past'))return toast('Past mo
 
 function extraCollection(kind){return kind==='ai'?{catalog:'aiTests',bank:'aiMockTests',prefix:'ai_'}:kind==='past'?{catalog:'pastTests',bank:'pastQuestionBanks',prefix:'past_'}:{catalog:'officialExtras',bank:'officialExtraBanks',prefix:'official_',group:kind==='officialOct'?OCT:kind==='officialDec'?DEC:null};}
 
-async function loadAdditionalOfficialSets(force=false){const s=experienceSession;if(!s||s.officialLoading||!force&&((s.officialLoaded&&s.officialVersion===djContentKey('questions','catalog:officialExtras'))||s.officialError))return;s.officialLoading=true;try{const key=djContentKey('questions','catalog:officialExtras'),cached=state.isAdmin?null:await publicCache(key,undefined,Infinity);const shared=!cached&&!state.isAdmin?await djReadSmallSummary('questions','officialExtras'):null;const record=cached||{data:shared?.officialExtras||(await getDocFromServer(doc(db,'appConfig','officialExtras'))).data()||{},savedAt:Date.now()};if(!cached&&!state.isAdmin)await publicCache(key,{...record,data:djPublicExtraCatalog(record.data)});const data=record.data;if(experienceSession!==s)return;s.official=canonicalExtraSets(data);s.officialLoaded=true;s.officialVersion=key;s.officialCheckedAt=record.savedAt;s.officialError='';}catch{s.officialError='Additional sets could not load. Tap Refresh.';}finally{s.officialLoading=false;if(experienceSession===s&&state.screen==='sets')mountAdditionalOfficialSets();}}
+async function loadAdditionalOfficialSets(force=false){const s=experienceSession;if(!s||s.officialLoading||!force&&((s.officialLoaded&&s.officialVersion===djContentKey('questions','catalog:officialExtras'))||s.officialError))return;s.officialLoading=true;try{const key=djContentKey('questions','catalog:officialExtras'),cached=force?null:await publicCache(key,undefined,Infinity);const shared=!cached&&!force?await djReadSmallSummary('questions','officialExtras'):null;const record=cached||{data:shared?.officialExtras||(await getDocFromServer(doc(db,'appConfig','officialExtras'))).data()||{},savedAt:Date.now()};if(!cached)await publicCache(key,{...record,data:djPublicExtraCatalog(record.data)});const data=djPublicExtraCatalog(record.data);if(experienceSession!==s||key!==djContentKey('questions','catalog:officialExtras'))return;s.official=canonicalExtraSets(data);s.officialLoaded=true;s.officialVersion=key;s.officialCheckedAt=record.savedAt;s.officialError='';}catch{s.officialError='Additional sets could not load. Tap Refresh.';}finally{s.officialLoading=false;if(experienceSession===s&&state.screen==='sets')mountAdditionalOfficialSets();}}
 
 function mountAdditionalOfficialSets(){if(state.screen!=='sets')return;const main=document.querySelector('#app > .wrap');if(!main)return;void loadAdditionalOfficialSets();let host=$('additionalOfficialSets');if(!host){host=document.createElement('section');host.id='additionalOfficialSets';main.append(host);}const sets=(experienceSession?.official||[]).filter(s=>s.group===studentGroup()&&s.isPublished);host.innerHTML=sets.map(s=>'<button type="button" class="set-card" data-extra-official="'+esc(s.id)+'"><span class="set-kana"><img class="app-brand-image" src="./icons/icon-512.png" alt="Dream Japan"></span><span class="set-info"><strong>'+esc(s.name)+'</strong><em>'+s.duration+' min · '+s.questionCount+' questions</em></span><span class="badge badge-info">'+(s.isPublished?(s.access==='free'?'Free':'Premium'):'Draft')+'</span></button>').join('')+(experienceSession?.officialError?'<p>'+esc(experienceSession.officialError)+'</p>':'')+'<button class="btn btn-ghost btn-sm" id="refreshOfficialExtras">Refresh additional sets</button>';host.querySelectorAll('[data-extra-official]').forEach(b=>b.onclick=()=>{modal('Official Mock Test','<p>The same section, timer and scoring rules apply.</p><label><input type="checkbox" id="agreeExtraOfficial"> I am ready to start.</label>',[{label:'Cancel',cls:'btn-ghost'},{label:'Start exam',keepOpen:true,onClick:()=>{if(!$('agreeExtraOfficial').checked)return toast('Confirm you are ready.','warn');void startAdditionalOfficial(b.dataset.extraOfficial);}}]);});$('refreshOfficialExtras').onclick=()=>loadAdditionalOfficialSets(true);}
 
@@ -7113,6 +7141,7 @@ function djPublicOriginalCatalog(data){
  const sets={};
  for(const idx of ALL_SET_IDS){
   const m={...defaultSets[idx],...data?.sets?.[setKey(idx)]};
+  if(idx===7&&String(m.name||"").trim().toUpperCase()==="SIFU")m.name="SAIFU";
   const row=djPublicSetMeta(setKey(idx),m);
   sets[setKey(idx)]=row?{...row,group:groupFor(idx),number:Number(m.number)||setNumber(idx),order:Number(m.order)||setNumber(idx),kana:djPublicText(m.kana,30),deleted:false}:
    {idx,group:groupFor(idx),isPublished:false,access:"premium",version:Number(m.version)||0,deleted:!!m.deleted};
