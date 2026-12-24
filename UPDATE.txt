@@ -1,6 +1,6 @@
-Dream Japan v6.7.28 — Final JFT-Basic sample-style mock result
-Cumulative from verified live v6.7.23. Replace included files: index.html, script.js, sw.js, style.css, guidebook/index.html.
-Main and Guide Book results use Dream Japan Mock Test heading only, with no examinee info, face photo, registration, nationality, sex, birth date, test location or test date. Bilingual result labels, official reference range 10–250 and 145/175/200 thresholds, orange score marker and four section accuracy markers follow the provided sample. Small practice score disclosure; no Japan Foundation logo or official certificate. Original main score, result save/leaderboard, review workflow unchanged. Guide Book practice score reference calculated from correct-question proportion; transcript practice not assessed.
-Official source: https://www.jpf.go.jp/jft-basic/e/about/
-Earlier Home cache, Sample Mock shortcut + independent admin visibility, Listening Flag + TTS and study pronunciation included.
-35 local suites passed. Actual device visual/audio and production deployment not verified. No Firebase Rules or student data changes.
+Dream Japan v6.7.31 — Approved Account Blocked and Temporary Restriction screens
+Cumulative from verified live v6.7.23. Replace included website files at their existing paths:
+index.html, script.js, sw.js, style.css, guidebook/index.html.
+Temporary restriction: logo centered, reason, real remaining countdown/access-resumes timestamp, compact Rules. Permanent block: centered logo, reason, Rules; no countdown. Both use directive wording ("Do not...") and no Logout button. Other warning/notification style, policy/authorization, device binding, restriction duration and expiry logic unchanged. Account unavailable modal also has no Logout button as requested.
+Includes v6.7.30 approved Agreement and compact Result Summary with name/email/score and PASS/FAIL; all prior cache, sample visibility, Flag, listening and pronunciation improvements.
+37 local suites passed, no Firebase Rules/indexes/student data or question changes. Real student/device/live deployment not tested; no account was blocked for testing.

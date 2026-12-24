@@ -1,6 +1,6 @@
 /* ============================================================
    Dream Japan — JFT Mock Test (3-file SPA)
-   v6.7.28 — Mock assessment result layout
+   v6.7.31 — Restriction and blocked account screens
    ============================================================ */
 import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-app.js";
 import {
@@ -1079,7 +1079,7 @@ function render() {
   if (state.user && !state.isAdmin && securityIsBlocked(state.profile)) {
     $("djNotifications")?.setAttribute("hidden","");$("installBanner")?.remove();
     root.innerHTML = securityBlockedHTML();
-    $("securityLogout").onclick = logout;
+    if ($("securityLogout")) $("securityLogout").onclick = logout;
     return;
   }
   if(state.user&&!djTestRouteShown(s)){
@@ -1443,14 +1443,14 @@ function djResultSectionPercentage(section){
  if(!items.length||items.some(x=>x.correctAns===undefined||x.correctAns===null))return null;
  return Math.round(items.filter(x=>x.yourAns!=null&&x.yourAns===x.correctAns).length/items.length*100);
 }
-function djAssessmentSheet({score,maxScore,reference,band,sections,name,testName,testDate,mode='Online Mock Test',note='',targetReached=null}){
+function djAssessmentSheet({score,maxScore,reference,band,sections,name='',email='',note='',targetReached=null,metrics=[]}){
  const e=v=>String(v??'—').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
  const levels=[{at:10,label:''},{at:145,label:'A1'},{at:175,label:'A2.1'},{at:200,label:'A2.2 (A2)'},{at:250,label:''}];
  const pos=n=>Math.min(100,Math.max(0,(n-10)/240*100));
  const names=[['文字と語彙','Script and Vocabulary'],['会話と表現','Conversation and Expression'],['聴解','Listening Comprehension'],['読解','Reading Comprehension']];
  const ref=Number.isFinite(reference)?reference:null;
  return `<section class="dj-assess-sheet" aria-label="Dream Japan Mock Test Result">
- <header class="dj-assess-simple-header"><h2>Dream Japan Mock Test</h2></header>
+ <header class="dj-assess-simple-header"><h2>Dream Japan Mock Test</h2>${name||email?`<div class="dj-assess-identity">${name?`<span><b>Name:</b> ${e(name)}</span>`:""}${email?`<span><b>Email:</b> ${e(email)}</span>`:""}</div>`:""}<h3 class="dj-assess-summary-heading">Result Summary</h3><div class="dj-assess-top-summary"><div><span>Score</span><strong>${e(score)}<small> / ${e(maxScore)}</small></strong></div><div><span>Assessment</span><strong>${e(band==="Below A1"?"* Below A1":band==="A2.2"?"A2.2 (A2)":band||"—")}</strong></div><div class="dj-assess-status ${targetReached===true?'is-pass':targetReached===false?'is-fail':''}"><span>Mock status</span><strong>${targetReached===true?'PASS':targetReached===false?'FAIL':'Not assessed'}</strong></div></div>${metrics.length?`<div class="dj-assess-metrics">${metrics.map(([label,value,tone])=>`<div><span>${e(label)}</span><strong class="${tone==='g'?'g':tone==='r'?'r':''}">${e(value)}</strong></div>`).join('')}</div>`:""}</header>
  <section class="dj-assess-results">
  <div class="dj-assess-summary"><div><div class="dj-assess-score-row"><div><b lang="ja">総合得点：</b><span>Total Score</span></div><strong>${e(score)}<small> / ${e(maxScore)}</small></strong></div><div class="dj-assess-score-row"><div><b lang="ja">判定結果：</b><span>Assessment Results</span></div><strong>${e(band==='Below A1'?'＊':band==='A2.2'?'A2.2 (A2)':band||'—')}</strong></div></div><div class="dj-assess-thresholds"><b>得点範囲：10–250</b><span>Official reference range</span><b>判定基準点　A1: 145, A2.1: 175, A2.2 (A2): 200</b><span>Reference thresholds</span>${targetReached!==null?`<small>${targetReached?'A2 target reached in this practice':'Below the practice target'}</small>`:''}</div></div>
  ${ref!==null?`<div class="dj-assess-scale" role="img" aria-label="Practice reference score ${ref} of 250; reference thresholds 145, 175 and 200"><div class="dj-assess-gradient"></div>${levels.map(t=>`<i class="dj-assess-tick" style="left:${pos(t.at)}%"></i><span class="dj-assess-tick-label" style="left:${pos(t.at)}%">${t.at}<b>${t.label}</b></span>`).join('')}<div class="dj-assess-marker" style="left:${pos(ref)}%"><span>${ref}</span><i></i></div></div>`:''}
@@ -1470,16 +1470,8 @@ function renderResult() {
   const ref=djPracticeReference(r.score,maximum);
   return `${topbarHTML()}<div class="wrap dj-result-wrap" style="padding:16px 0 40px">
     ${history.state?.djParent==="start"||history.state?.djParent==="home"?'<button type="button" id="djResultBack" class="btn btn-ghost btn-sm mb-2">← Back</button>':""}
-    ${djAssessmentSheet({score:Math.round(r.score),maxScore:maximum,reference:ref?.value,band:ref?.band,sections:(r.sections||[]).map(s=>({percent:djResultSectionPercentage(s)})),targetReached:pass,note:maximum!==250?"Reference scale normalized to 250 points.":ref?.belowRange?"Raw mock score below official reference range.":""})}
+    ${djAssessmentSheet({score:Math.round(r.score),maxScore:maximum,reference:ref?.value,band:ref?.band,sections:(r.sections||[]).map(s=>({percent:djResultSectionPercentage(s)})),name:state.profile?.name||state.user?.displayName||"Student",email:state.user?.email||state.profile?.email||"",targetReached:pass,metrics:[["Correct",r.correct,"g"],["Wrong",r.wrong,"r"],["Skipped",r.unanswered],["Percent",pct+"%"],["Time used",audioClock(r.timeUsed)],["Attempts",r.attemptCount||1]],note:maximum!==250?"Reference scale normalized to 250 points.":ref?.belowRange?"Raw mock score below official reference range.":""})}
     ${r.cloudSaved===false?`<p class="muted small">Saved on this browser. Cloud saving is pending.</p><button id="retryCloud" class="btn btn-ghost btn-sm">Retry cloud save</button>`:""}
-    <section class="card dj-result-details mt-2"><h3>Practice Summary</h3><div class="result-stats">
-        <div><h4>Correct</h4><p class="g">${r.correct}</p></div>
-        <div><h4>Wrong</h4><p class="r">${r.wrong}</p></div>
-        <div><h4>Skipped</h4><p>${r.unanswered}</p></div>
-        <div><h4>Percent</h4><p>${pct}%</p></div>
-        <div><h4>Time used</h4><p>${audioClock(r.timeUsed)}</p></div>
-        <div><h4>Attempts</h4><p>${r.attemptCount || 1}</p></div>
-    </div></section>
     <div class="grid-2 mt-2">
       <button class="btn btn-ghost" data-review="all">All Answers</button>
       <button class="btn btn-ghost" data-review="wrong">Wrong Only</button>
@@ -4234,7 +4226,7 @@ async function handleAuthSession(user) {
       state.screen = "home";
       render();
       modal("Account Blocked", "<p>Your account is unavailable. Contact the administrator.</p>",
-        [{label:"Logout",cls:"btn-danger",onClick:logout,keepOpen:true}]);
+        []);
       return;
     }
     if (!state.isAdmin && state.screen === "home" && cached && ["home","login","signup"].includes(screen) && !params.next) {
@@ -5038,7 +5030,16 @@ function securityRefreshAccess(profile) {
   }
 }
 
-function securityBlockedHTML(){const until=securityCurrentUntil(state.profile),permanent=state.profile?.status==='blocked'||sparkPermanent(state.profile);return '<main class="wrap page-space"><section class="card"><h2>'+(permanent?'Account blocked':'Account temporarily restricted')+'</h2><p class="mt-2">'+esc(sparkReason(state.profile)||(permanent?experienceConfig.permanentReason:experienceConfig.temporaryReason))+'</p><p>'+(permanent?'Contact the administrator to restore access.':'Access resumes: '+securityWhen(until)+' (Asia/Kathmandu).<br>Remaining: <strong id="blockRemaining" class="dj-countdown">'+Math.max(0,Math.ceil((until-Date.now())/60000))+' minutes</strong>')+'</p><h3 class="mt-2">App rules</h3><div class="dj-rules">'+esc(experienceConfig.rules)+'</div><button class="btn btn-ghost mt-2" id="securityLogout">Logout</button></section></main>';}
+function djTemporaryRestrictionHTML(until,reason,rules){
+ const seconds=Math.max(0,Math.ceil((until-Date.now())/1000));
+ const remaining=Math.floor(seconds/3600)+"h "+Math.floor(seconds%3600/60)+"m "+seconds%60+"s";
+ return `<main class="wrap dj-agreement-page"><section class="card dj-agreement dj-agreement-modern dj-restriction-card" aria-labelledby="djRestrictionTitle"><div class="dj-agreement-body"><div class="dj-agreement-logo-center"><img src="./icons/icon-192.png" width="60" height="60" alt="Dream Japan"></div><h2 id="djRestrictionTitle">Account Temporarily Restricted</h2><div class="dj-restriction-reason"><b>Reason:</b> ${esc(reason)}</div><div class="dj-restriction-timer"><span>Remaining time</span><strong id="blockRemaining" class="dj-countdown">${remaining}</strong><small>Access resumes: ${esc(securityWhen(until))} (Asia/Kathmandu)</small></div><h3 class="dj-agreement-rules-heading">Rules:</h3><div class="dj-rules dj-agreement-rules"><ul class="dj-agreement-point-list">${djAgreementRuleList(rules,true)}</ul></div></div></section></main>`;
+}
+function djPermanentBlockHTML(reason,rules){
+ return `<main class="wrap dj-agreement-page"><section class="card dj-agreement dj-agreement-modern dj-restriction-card" aria-labelledby="djRestrictionTitle"><div class="dj-agreement-body"><div class="dj-agreement-logo-center"><img src="./icons/icon-192.png" width="60" height="60" alt="Dream Japan"></div><h2 id="djRestrictionTitle">Account Blocked</h2><div class="dj-restriction-reason"><b>Reason:</b> ${esc(reason)}</div><p class="dj-restriction-block-note">Contact the administrator to restore access.</p><h3 class="dj-agreement-rules-heading">Rules:</h3><div class="dj-rules dj-agreement-rules"><ul class="dj-agreement-point-list">${djAgreementRuleList(rules,true)}</ul></div></div></section></main>`;
+}
+function securityBlockedHTML(){const until=securityCurrentUntil(state.profile),permanent=state.profile?.status==='blocked'||sparkPermanent(state.profile);const reason=sparkReason(state.profile)||(permanent?experienceConfig.permanentReason:experienceConfig.temporaryReason);return permanent?djPermanentBlockHTML(reason,experienceConfig.rules):djTemporaryRestrictionHTML(until,reason,experienceConfig.rules);}
+
 
 function securityRecord(kind, detail = "", capture) {
   if(deploymentReadOnly())return;
@@ -5873,21 +5874,39 @@ void djCheckInstalledApp();
 setInterval(updateRenewalNotice, 30000);
 document.addEventListener("visibilitychange", () => { if (!document.hidden) updateRenewalNotice(); });
 /* Dream Japan v5 additions. Original official-set exam/payment flows remain in place. */
-const EXPERIENCE_DEFAULTS={rulesVersion:1,rules:"Respect other learners. Do not copy, record, share or sell test questions. Keep your account private. Browser capture signals may lead to a temporary restriction. Contact admin if a restriction is incorrect.",temporaryReason:"Your account is temporarily restricted because the security policy was triggered.",permanentReason:"Your account has been blocked by the administrator. Contact support for details.",captureReason:"Repeated possible screenshot signals were observed. Please follow the app rules.",warningMessage:"Please do not screenshot, copy or share test questions.",referralMessage:"Join Dream Japan using my referral code {code}. After your first verified premium purchase, we each receive NPR {amount} reward credit.",captureAutoBlock:false,captureAutoWarn:true,captureThresholds:[3,5,7],captureMinutes:[60,720,1440],customRules:[]};
+const EXPERIENCE_DEFAULTS={rulesVersion:1,rules:"I will use only one linked device/browser. I will not copy, share or sell questions or mock tests. I will keep my account private and never share it. I will not screenshot, record or download test materials.",temporaryReason:"Your account is temporarily restricted because the security policy was triggered.",permanentReason:"Your account has been blocked by the administrator. Contact support for details.",captureReason:"Repeated possible screenshot signals were observed. Please follow the app rules.",warningMessage:"Please do not screenshot, copy or share test questions.",referralMessage:"Join Dream Japan using my referral code {code}. After your first verified premium purchase, we each receive NPR {amount} reward credit.",captureAutoBlock:false,captureAutoWarn:true,captureThresholds:[3,5,7],captureMinutes:[60,720,1440],customRules:[]};
 let experienceConfig={...EXPERIENCE_DEFAULTS},experienceSession=null,ttsPlayback=null;
 const experienceCall=(name,data={})=>sparkCall(name,data);
 
 
 function resetExperienceSession(){for(const unsub of experienceSession?.stops||[])unsub();experienceSession=null;state.combinedLeaderboard=[];$("djNotifications")?.remove();$("installBanner")?.remove();}
+function djAgreementRuleList(rules,direct=false){
+ const raw=String(rules??"");
+ const oldDefault="Respect other learners. Do not copy, record, share or sell test questions. Keep your account private. Browser capture signals may lead to a temporary restriction. Contact admin if a restriction is incorrect.";
+ const displayRules=raw.trim()===oldDefault?EXPERIENCE_DEFAULTS.rules:raw;
+ const points=displayRules.split(/\r?\n+/).flatMap(line=>/^\s*(?:[-•*]|\d+[.)])\s+/.test(line)?[line]:line.replace(/([.!?।])\s+(?=[A-Z\u0900-\u097F])/g,"$1\n").split("\n")).map(line=>line.trim()).filter(point=>point&&!/^(?:[-•*]|\d+[.)])?\s*(?:Respect other learners|Browser capture signals may lead to a temporary restriction|Contact admin if a restriction is incorrect)\.?$/i.test(point));
+ const directives={"I will use only one linked device/browser.":"Use only one linked device/browser.","I will not copy, share or sell questions or mock tests.":"Do not copy, share or sell questions or mock tests.","I will keep my account private and never share it.":"Keep your account private. Do not share it.","I will not screenshot, record or download test materials.":"Do not screenshot, record or download test materials."};
+ return points.map(point=>`<li>${esc(direct?(directives[point]||point):point)}</li>`).join("");
+}
+function djAgreementMarkup(rules,version,checked=false,saving=false){
+ const ruleList=djAgreementRuleList(rules);
+ return `<main class="wrap dj-agreement-page"><section class="card dj-agreement dj-agreement-modern" aria-labelledby="djAgreementTitle">
+ <div class="dj-agreement-body"><div class="dj-agreement-logo-center"><img src="./icons/icon-192.png" width="68" height="68" alt="Dream Japan Mock Test"></div><h2 id="djAgreementTitle" class="dj-agreement-rules-heading">Rules:</h2>
+ <div class="dj-rules dj-agreement-rules" tabindex="0" aria-label="Student agreement rules"><ul class="dj-agreement-point-list">${ruleList}</ul></div>
+ <label class="dj-check dj-agreement-consent"><input type="checkbox" id="acceptAppRules" ${checked?'checked':''} ${saving?'disabled':''}><span><b>I understand and agree.</b></span></label>
+ <p id="agreementStatus" class="dj-agreement-status" role="status" aria-live="polite">${saving?'Saving your agreement…':''}</p>
+ <button class="btn btn-primary btn-block dj-agreement-continue" id="saveAppAgreement" ${!checked||saving?'disabled':''}>${saving?'Saving…':'Agree and continue →'}</button>
+ </div></section></main>`;
+}
 function experienceGate(root){
  if(!state.user||!state.profile||state.isAdmin)return false;
  if(state.authoritativeProfile&&experienceSession?.uid!==state.user.uid)void loadExperienceSession();
  const s=experienceSession;
  if(!state.authoritativeProfile||!s?.ready){if(!s?.error){root.innerHTML=renderLoading();return true;}root.innerHTML='<main class="wrap page-space"><section class="card"><div class="spinner" role="status" aria-label="Connecting"></div><h2>Welcome to Dream Japan</h2><p>'+esc(s?.error?'We could not connect. Please retry.':'Preparing your learning space…')+'</p><button class="btn btn-primary" id="retryRules">Retry</button><button class="btn btn-ghost" id="rulesLogout">Logout</button></section></main>';$('retryRules').onclick=async()=>{try{await freshProfile();state.authoritativeProfile=true;await loadExperienceSession(true);render();}catch(e){toast(e.message,'err');}};$('rulesLogout').onclick=logout;return true;}
  if(s.agreement?.version >= (experienceConfig.requiredRulesVersion||experienceConfig.rulesVersion))return false;
- root.innerHTML='<main class="wrap page-space"><section class="card dj-agreement"><h2>Welcome to Dream Japan</h2><p>Please read the app rules.</p><div class="dj-rules" tabindex="0">'+esc(experienceConfig.rules)+'</div><label class="dj-check"><input type="checkbox" id="acceptAppRules"> I agree to these rules.</label><button class="btn btn-primary btn-block" id="saveAppAgreement" disabled>Agree and continue</button><button class="btn btn-ghost" id="rulesLogout">Logout</button></section></main>';
- $('acceptAppRules').onchange=e=>$('saveAppAgreement').disabled=!e.target.checked;$('rulesLogout').onclick=logout;
- $('saveAppAgreement').onclick=async()=>{const version=experienceConfig.rulesVersion,b=$('saveAppAgreement');b.disabled=true;try{await setDoc(doc(db,'users',s.uid,'agreements','current'),{version,acceptedAt:serverTimestamp()});if(experienceSession!==s)return;s.agreement={version};render();}catch(e){toast(e.message,'err');b.disabled=false;}};return true;
+ root.innerHTML=djAgreementMarkup(experienceConfig.rules,experienceConfig.rulesVersion);
+ $('acceptAppRules').onchange=e=>$('saveAppAgreement').disabled=!e.target.checked;
+ $('saveAppAgreement').onclick=async()=>{const version=experienceConfig.rulesVersion,b=$('saveAppAgreement');b.disabled=true;b.textContent='Saving…';try{await setDoc(doc(db,'users',s.uid,'agreements','current'),{version,acceptedAt:serverTimestamp()});if(experienceSession!==s)return;s.agreement={version};render();}catch(e){toast(e.message,'err');b.disabled=false;b.textContent='Agree and continue →';}};return true;
 }
 function djStopLiveNotices(s){
  for(const stop of s?.liveNoticeStops||[])stop();
@@ -6765,7 +6784,7 @@ document.addEventListener("click", event => {
   if (!state.user) { navigate("login"); return; }
   const mode=button.getAttribute("data-open-jft-guide")==="mocks"?"sample":"guide";
   if(!djIsTestShown(mode))return;
-  try { window.sessionStorage.setItem("dreamJapanGuideReturnUrl", location.href); } catch {}
+  try { window.sessionStorage.setItem("dreamJapanGuideReturnUrl", location.href); window.sessionStorage.setItem("dreamJapanGuideIdentityOnce",JSON.stringify({at:Date.now(),name:state.profile?.name||state.user?.displayName||"",email:state.user?.email||state.profile?.email||""})); } catch {}
   stopAudio();
   void djLogMaterial("guidebook","jft-basic");
   location.assign(new URL(button.getAttribute("data-open-jft-guide")==="mocks" ? "./guidebook/#mocks" : "./guidebook/", location.href).href);
