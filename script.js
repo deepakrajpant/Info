@@ -1,6 +1,6 @@
 /* ============================================================
    Dream Japan — JFT Mock Test (3-file SPA)
-   v6.7.27 — Guide Book pronunciation compatibility
+   v6.7.28 — Mock assessment result layout
    ============================================================ */
 import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-app.js";
 import {
@@ -1443,6 +1443,23 @@ function djResultSectionPercentage(section){
  if(!items.length||items.some(x=>x.correctAns===undefined||x.correctAns===null))return null;
  return Math.round(items.filter(x=>x.yourAns!=null&&x.yourAns===x.correctAns).length/items.length*100);
 }
+function djAssessmentSheet({score,maxScore,reference,band,sections,name,testName,testDate,mode='Online Mock Test',note='',targetReached=null}){
+ const e=v=>String(v??'—').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+ const levels=[{at:10,label:''},{at:145,label:'A1'},{at:175,label:'A2.1'},{at:200,label:'A2.2 (A2)'},{at:250,label:''}];
+ const pos=n=>Math.min(100,Math.max(0,(n-10)/240*100));
+ const names=[['文字と語彙','Script and Vocabulary'],['会話と表現','Conversation and Expression'],['聴解','Listening Comprehension'],['読解','Reading Comprehension']];
+ const ref=Number.isFinite(reference)?reference:null;
+ return `<section class="dj-assess-sheet" aria-label="Dream Japan Mock Test Result">
+ <header class="dj-assess-simple-header"><h2>Dream Japan Mock Test</h2></header>
+ <section class="dj-assess-results">
+ <div class="dj-assess-summary"><div><div class="dj-assess-score-row"><div><b lang="ja">総合得点：</b><span>Total Score</span></div><strong>${e(score)}<small> / ${e(maxScore)}</small></strong></div><div class="dj-assess-score-row"><div><b lang="ja">判定結果：</b><span>Assessment Results</span></div><strong>${e(band==='Below A1'?'＊':band==='A2.2'?'A2.2 (A2)':band||'—')}</strong></div></div><div class="dj-assess-thresholds"><b>得点範囲：10–250</b><span>Official reference range</span><b>判定基準点　A1: 145, A2.1: 175, A2.2 (A2): 200</b><span>Reference thresholds</span>${targetReached!==null?`<small>${targetReached?'A2 target reached in this practice':'Below the practice target'}</small>`:''}</div></div>
+ ${ref!==null?`<div class="dj-assess-scale" role="img" aria-label="Practice reference score ${ref} of 250; reference thresholds 145, 175 and 200"><div class="dj-assess-gradient"></div>${levels.map(t=>`<i class="dj-assess-tick" style="left:${pos(t.at)}%"></i><span class="dj-assess-tick-label" style="left:${pos(t.at)}%">${t.at}<b>${t.label}</b></span>`).join('')}<div class="dj-assess-marker" style="left:${pos(ref)}%"><span>${ref}</span><i></i></div></div>`:''}
+ <h3 class="dj-assess-section-title" lang="ja">セクション毎の正答率：</h3><p class="dj-assess-section-subtitle">The percentage of correct answers for each section</p>
+ ${names.map(([jp,en],i)=>{const row=sections[i]||{},p=Number.isFinite(row.percent)?Math.max(0,Math.min(100,row.percent)):null;return `<div class="dj-assess-section"><div><b lang="ja">${jp}</b><span>${en}</span>${row.note?`<small>${e(row.note)}</small>`:''}</div><div class="dj-assess-section-bar" role="img" aria-label="${en}: ${p===null?'unavailable':p+' percent correct'}">${p===null?'<span class="dj-assess-na">—</span>':`<div class="dj-assess-section-marker" style="left:${p}%"><span>${p}%</span><i></i></div>`}</div></div>`}).join('')}
+ </section>
+ <p class="dj-assess-disclaimer">Practice score only; not an official JFT scaled score, assessment or certificate. ${e(note)} <a href="https://www.jpf.go.jp/jft-basic/e/about/" target="_blank" rel="noopener">Official score information</a>.</p>
+ </section>`;
+}
 function renderResult() {
   const r = loadResult();
   if (!r) return renderHomeScreen();
@@ -1453,22 +1470,8 @@ function renderResult() {
   const ref=djPracticeReference(r.score,maximum);
   return `${topbarHTML()}<div class="wrap dj-result-wrap" style="padding:16px 0 40px">
     ${history.state?.djParent==="start"||history.state?.djParent==="home"?'<button type="button" id="djResultBack" class="btn btn-ghost btn-sm mb-2">← Back</button>':""}
-    <section class="card dj-official-style-result">
-      <header class="dj-report-header"><div><span class="dj-report-kicker">DREAM JAPAN · JFT-BASIC</span><h2>Mock Test Result</h2><p>${r.setIdx<=12?`SET ${setNumber(r.setIdx)} · `:""}${esc(r.setName)}</p></div><span class="dj-report-tag">Practice only</span></header>
-      ${r.cloudSaved===false?`<p class="muted small">Saved on this browser. Cloud saving is pending.</p><button id="retryCloud" class="btn btn-ghost btn-sm">Retry cloud save</button>`:""}
-      <div class="dj-report-scoreline"><div><small>Total Score</small><strong>${Math.round(r.score)} <span>/ ${maximum}</span></strong></div><div><small>Assessment</small><strong class="dj-report-assessment ${pass?'is-pass':'is-below'}">${pass?'Target reached':'Below target'}</strong><span class="dj-report-target">Target: ${target} / ${maximum}</span></div></div>
-      ${ref?`<div class="dj-reference-label"><span>JFT score-range reference</span><b>Practice band: ${ref.band}</b></div>
-      <div class="dj-reference-scale" role="img" aria-label="Practice reference score ${ref.value} of 250; official reference range 10 to 250">
-        <div class="dj-reference-marker" style="left:${ref.marker}%"><span>${ref.value}</span></div>
-        <div class="dj-reference-bands"><i class="dj-ref-low"></i><i class="dj-ref-a1"></i><i class="dj-ref-a21"></i><i class="dj-ref-a22"></i></div>
-        <div class="dj-reference-ticks"><span style="left:0%">10</span><span style="left:56.25%">145</span><span style="left:68.75%">175</span><span style="left:79.1667%">200</span><span style="left:100%">250</span></div>
-      </div>
-      <div class="dj-reference-legend"><span><i class="dj-ref-low"></i>Below A1</span><span><i class="dj-ref-a1"></i>A1</span><span><i class="dj-ref-a21"></i>A2.1</span><span><i class="dj-ref-a22"></i>A2.2 (A2)</span></div>
-      ${ref.belowRange?'<p class="muted small">Your raw mock score is below the official reference scale of 10–250.</p>':''}${maximum!==250?'<p class="muted small">Reference bar normalizes this mock test to 250 points; the recorded score above is unchanged.</p>':''}`:""}
-      <p class="dj-report-disclaimer">Practice score only; not an official JFT scaled score, assessment or certificate.</p>
-      <h3 class="dj-report-sections-title">Percentage of Correct Answers by Section</h3>
-      <div class="dj-report-sections">${(r.sections||[]).map(s=>{const percent=djResultSectionPercentage(s);return `<div class="dj-report-section"><div><span>${esc(s.name)}</span><b>${percent===null?'—':percent+'%'}</b></div><div class="dj-report-section-track" role="img" aria-label="${esc(s.name)}: ${percent===null?'unavailable':percent+' percent correct'}"><i style="width:${percent??0}%"></i></div><div class="dj-report-section-axis"><span>0%</span><span>100%</span></div></div>`}).join("")}</div>
-    </section>
+    ${djAssessmentSheet({score:Math.round(r.score),maxScore:maximum,reference:ref?.value,band:ref?.band,sections:(r.sections||[]).map(s=>({percent:djResultSectionPercentage(s)})),targetReached:pass,note:maximum!==250?"Reference scale normalized to 250 points.":ref?.belowRange?"Raw mock score below official reference range.":""})}
+    ${r.cloudSaved===false?`<p class="muted small">Saved on this browser. Cloud saving is pending.</p><button id="retryCloud" class="btn btn-ghost btn-sm">Retry cloud save</button>`:""}
     <section class="card dj-result-details mt-2"><h3>Practice Summary</h3><div class="result-stats">
         <div><h4>Correct</h4><p class="g">${r.correct}</p></div>
         <div><h4>Wrong</h4><p class="r">${r.wrong}</p></div>

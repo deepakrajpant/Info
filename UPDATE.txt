@@ -1,5 +1,6 @@
-Dream Japan v6.7.27 — Guide Book pronunciation compatibility and prior updates
-Cumulative from verified live v6.7.23. Replace the four included website files at existing paths: index.html, script.js, sw.js, guidebook/index.html.
-Study pronunciation: all 777 original clickable Japanese audio texts preserved; AI Mock-style voice warmup, delayed loading, local Japanese voice priority, resume, play/stop, rapid-tap cancellation, visible active state, error/retry handling. Uses browser/device TTS; Japanese voice availability and actual iOS/Android/laptop playback are not guaranteed without device tests. No external audio service or API introduced.
-Prior improvements: Home progress cache-first with immediate official-set completion update; Sample Mock Test shortcut and separate admin Show/Hide; seven Listening Flags and improved TTS.
-34 main-app local suites plus seven Flag and 84 simulated Listening audio tests passed. Actual device playback and live deployment not verified. Firebase Rules, CSS file, question data and student data unchanged.
+Dream Japan v6.7.28 — Final JFT-Basic sample-style mock result
+Cumulative from verified live v6.7.23. Replace included files: index.html, script.js, sw.js, style.css, guidebook/index.html.
+Main and Guide Book results use Dream Japan Mock Test heading only, with no examinee info, face photo, registration, nationality, sex, birth date, test location or test date. Bilingual result labels, official reference range 10–250 and 145/175/200 thresholds, orange score marker and four section accuracy markers follow the provided sample. Small practice score disclosure; no Japan Foundation logo or official certificate. Original main score, result save/leaderboard, review workflow unchanged. Guide Book practice score reference calculated from correct-question proportion; transcript practice not assessed.
+Official source: https://www.jpf.go.jp/jft-basic/e/about/
+Earlier Home cache, Sample Mock shortcut + independent admin visibility, Listening Flag + TTS and study pronunciation included.
+35 local suites passed. Actual device visual/audio and production deployment not verified. No Firebase Rules or student data changes.
