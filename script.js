@@ -1,6 +1,6 @@
 /* ============================================================
    Dream Japan — JFT Mock Test (3-file SPA)
-   v6.7.23 — Hide additional-set refresh control
+   v6.7.27 — Guide Book pronunciation compatibility
    ============================================================ */
 import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-app.js";
 import {
@@ -133,7 +133,7 @@ const groupSets = group => groupSetIds(group).map(setMeta).sort((a, b) => a.orde
 const groupOptions = selected => GROUP_IDS.map(group =>
   `<option value="${group}" ${group === selected ? "selected" : ""}>${GROUPS[group].label}</option>`).join("");
 // Test visibility is a presentation preference; publication, access rules and saved attempts stay intact.
-function djTestModes(){return [[DEC,"December – January Mock Tests"],[OCT,"October – November Mock Tests"],["past","Past Mock Tests"],["random","Random Mock Tests"],["practice","Section Practice"],["ai","AI Mock Tests"],["guide","JFT-Basic Guide Book"],["leaderboard","Leaderboard (Quick Access)"]];}
+function djTestModes(){return [[DEC,"December – January Mock Tests"],[OCT,"October – November Mock Tests"],["past","Past Mock Tests"],["random","Random Mock Tests"],["practice","Section Practice"],["ai","AI Mock Tests"],["sample","Sample Mock Test"],["guide","JFT-Basic Guide Book"],["leaderboard","Leaderboard (Quick Access)"]];}
 // Visibility applies to learning screens for every account; admin management stays independent.
 function djIsTestShown(key,config=appConfig){const value=config.testVisibility?.[key];return typeof value==="boolean"?value:key!=="leaderboard";}
 function djOriginalShown(idx){return djIsTestShown(groupFor(idx))&&djIsTestShown("set_"+idx);}
@@ -486,7 +486,7 @@ function saveLocalAttempts(){if(!state.user)return;try{djLocalStorage.setItem("d
 const djResultsCacheMemory=new Map();
 function djResultsRecord(uid){
  let record=djResultsCacheMemory.get(uid)||null;
- try{const disk=JSON.parse(djLocalStorage.getItem(`${RESULTS_CACHE_KEY}_${uid}`)||"null");if(disk&&(!record||disk.ts>record.ts))record=disk;}catch{}
+ try{const disk=JSON.parse(djLocalStorage.getItem(`${RESULTS_CACHE_KEY}_${uid}`)||"null");if(disk&&(!record||(disk.updatedAt||disk.ts)>(record.updatedAt||record.ts)))record=disk;}catch{}
  return record;
 }
 function saveResultsCache(uid, results, preserveSyncTime=false) {
@@ -497,7 +497,7 @@ function saveResultsCache(uid, results, preserveSyncTime=false) {
    if(!old||!Number.isFinite(old.ts)||!Array.isArray(old.results))return;
    ts=old.ts;cacheVersion=Number(old.cacheVersion)||1;
  }
- const record={ts,cacheVersion,results:results.map(resultWithoutQuestions)};
+ const record={ts,updatedAt:Date.now(),cacheVersion,results:results.map(resultWithoutQuestions)};
  djResultsCacheMemory.set(uid,record);
  try{djLocalStorage.setItem(`${RESULTS_CACHE_KEY}_${uid}`,JSON.stringify(record));}catch{}
 }
@@ -1218,6 +1218,7 @@ function renderHomeScreen() {
       ${djIsTestShown(DEC)?`<button type="button" class="home-series-button" id="upcomingMockButton"><span class="home-collection-icon">${homeIcon("calendar")}</span><span class="home-collection-copy"><strong>December – January Mock Test</strong><small>Latest official-pattern series</small></span><span class="home-collection-end">${seriesStatus(DEC)}<span class="home-collection-arrow">${homeIcon("arrow")}</span></span></button>`:""}
       ${djIsTestShown(OCT)?`<button type="button" class="home-series-button" data-go="sets"><span class="home-collection-icon">${homeIcon("book")}</span><span class="home-collection-copy"><strong>October – November Mock Test</strong><small>Full-length practice series</small></span><span class="home-collection-end">${seriesStatus(OCT)}<span class="home-collection-arrow">${homeIcon("arrow")}</span></span></button>`:""}
       ${djIsTestShown("past")?`<button type="button" class="home-series-button" data-go="past-sets"><span class="home-collection-icon">${homeIcon("layers")}</span><span class="home-collection-copy"><strong>Past Mock Tests</strong></span><span class="home-collection-end"><span class="home-status home-status-library">Explore sets</span><span class="home-collection-arrow">${homeIcon("arrow")}</span></span></button>`:""}
+      ${djIsTestShown("sample")?`<button type="button" class="home-series-button" data-open-jft-guide="mocks"><span class="home-collection-icon">${homeIcon("layers")}</span><span class="home-collection-copy"><strong>Sample Mock Test</strong><small>7 full-length practice tests</small></span><span class="home-collection-end"><span class="home-status home-status-library">7 sets</span><span class="home-collection-arrow">${homeIcon("arrow")}</span></span></button>`:""}
       ${djIsTestShown("guide")?`<button type="button" class="home-series-button" data-open-jft-guide><span class="home-collection-icon">${homeIcon("book")}</span><span class="home-collection-copy"><strong>JFT-Basic Guide Book</strong></span><span class="home-collection-end"><span class="home-status home-status-library">Study guide</span><span class="home-collection-arrow">${homeIcon("arrow")}</span></span></button>`:""}
     </div></section>
     <section class="home-progress-cta" aria-labelledby="homeProgressTitle"><div class="home-progress-mark">${homeIcon("chart")}</div><div class="home-progress-copy"><h3 id="homeProgressTitle">Your progress</h3><p>Results, weak areas &amp; tips.</p></div><button type="button" class="home-progress-button" id="homeProgressButton">View progress${homeIcon("arrow")}</button></section>
@@ -2410,7 +2411,12 @@ async function finishExam() {
 
   const sessionSaved=saveResult(result),pendingSaved=djQueuePendingResult(state.user?.uid,result);
   if(!pendingSaved)toast("Keep this page open until cloud saving completes.","warn");
-  if (result.setIdx <= 12) state.results = latestBySet([result, ...state.results]);
+  if (result.setIdx <= 12) {
+    state.results = latestBySet([result, ...state.results, ...(loadResultsCache(submitUid,true)||[])]);
+    // Update the existing complete progress snapshot immediately. Do not turn
+    // an absent snapshot into a misleading partial cache.
+    saveResultsCache(submitUid, state.results, true);
+  }
   saveLocalAttempts();
   clearExamState();
   // The new attempt is already in state and browser storage; do not force a cloud refresh.
@@ -3969,11 +3975,11 @@ setInterval(djAdminConfigTick,60000);
 document.addEventListener("visibilitychange",()=>{if(!document.hidden)djAdminConfigTick();});
 function djLoadSharedProgress(uid){
  if(!state.user||state.user.uid!==uid||state.exam||state.practice||!["home","profile"].includes(state.screen))return;
- const cached=loadResultsCache(uid),key=`${uid}:results`;
- const job=loadView("results",()=>cached?Promise.resolve(cached):memoRead("progress-results",()=>loadResults(uid),djCacheMs("progressMinutes")),rows=>{state.results=latestBySet([...rows,...state.results]);},djCacheMs("progressMinutes"));
- // Align view TTL to the actual persisted fetch, not the time a cached page was opened.
- if(cached)Promise.resolve(job).then(()=>{try{const record=djResultsRecord(uid),entry=loadedViews.get(key);if(entry&&!entry.pending&&record&&Number.isFinite(record.ts))entry.time=Math.min(entry.time,record.ts);}catch{}});
- return job;
+ // This read-only summary is not an access decision. Cached results (including
+ // a confirmed empty snapshot) remain usable until explicitly refreshed.
+ const cached=loadResultsCache(uid,true);
+ if(cached!==null){state.results=latestBySet([...cached,...state.results]);return Promise.resolve(cached);}
+ return loadView("results",()=>memoRead("progress-results",()=>loadResults(uid),djCacheMs("progressMinutes")),rows=>{state.results=latestBySet([...rows,...state.results]);},djCacheMs("progressMinutes"));
 }
 function loadRouteData() {
   if(!djTestRouteShown(state.screen))return;
@@ -4190,7 +4196,7 @@ async function handleAuthSession(user) {
   }
   state.isAdmin = user.email === ADMIN_EMAIL && user.emailVerified;
   if(state.isAdmin&&!deploymentReadOnly())void readAppConfig().then(()=>{updateInstallBanner();if(state.user?.uid===user.uid&&state.isAdmin&&["home","tests","sets","start","past-sets","ai-tests","practice","profile","leaderboard"].includes(state.screen)&&state.authoritativeProfile&&!state.exam&&!state.practice)render();if(state.screen==="leaderboard")loadRouteData();}).catch(()=>{});
-  state.results = latestBySet([...(loadResultsCache(user.uid) || []), ...readLocalAttempts(user.uid)]);
+  state.results = latestBySet([...(loadResultsCache(user.uid,true) || []), ...readLocalAttempts(user.uid)]);
   let redirectTarget;
   try { redirectTarget = djSessionStorage.getItem(REDIRECT_AFTER_KEY); djSessionStorage.removeItem(REDIRECT_AFTER_KEY); } catch {}
   if (redirectTarget?.startsWith("#/")) history.replaceState({}, "", redirectTarget);
@@ -4872,7 +4878,8 @@ function renderLearningSummary() {
 }
 async function openLearningProgress() {
   const uid = requireSession();
-  const local = loadResultsCache(uid) ? Promise.resolve(loadResultsCache(uid)) : memoRead("progress-results", () => loadResults(uid), djCacheMs("progressMinutes"));
+  const cached=loadResultsCache(uid,true);
+  const local = cached!==null ? Promise.resolve(cached) : memoRead("progress-results", () => loadResults(uid), djCacheMs("progressMinutes"));
   const rows = await local;
   if (state.user?.uid !== uid || state.screen !== "home") return;
   state.results = latestBySet([...rows,...state.results]);
@@ -5968,7 +5975,7 @@ async function loadExperienceSession(retry=false){
   // Optional content is fetched on demand; security and agreement listeners remain live.
   s.optionalScreen=state.screen;void djRefreshOptionalExperience(s,true);
   const timer=setInterval(()=>{void djRefreshOptionalExperience(s);mountNotifications();mountHomeNotices();const b=$('blockRemaining');if(b){const seconds=Math.max(0,Math.ceil((securityCurrentUntil(state.profile)-Date.now())/1000));b.textContent=Math.floor(seconds/3600)+'h '+Math.floor(seconds%3600/60)+'m '+seconds%60+'s';}},1000);s.stops.push(()=>clearInterval(timer));
-  const rankingTimer=setInterval(()=>{if(document.hidden||state.exam||state.practice)return;if(state.screen==="leaderboard")loadRouteData();if(["home","profile"].includes(state.screen)&&state.user&&!loadResultsCache(state.user.uid))void djLoadSharedProgress(state.user.uid);},60000);s.stops.push(()=>clearInterval(rankingTimer));
+  const rankingTimer=setInterval(()=>{if(document.hidden||state.exam||state.practice)return;if(state.screen==="leaderboard")loadRouteData();if(["home","profile"].includes(state.screen)&&state.user&&loadResultsCache(state.user.uid,true)===null)void djLoadSharedProgress(state.user.uid);},60000);s.stops.push(()=>clearInterval(rankingTimer));
   if(!state.exam&&!state.practice)render();
  }catch(e){ruleWatch.stop();if(experienceSession!==s)return;s.error=e.message;s.ready=false;render();}})();return s.pending;
 }
@@ -6689,7 +6696,7 @@ function syncPolicyEditors(form){if(form.elements.customRules.dataset.pending)th
 function bindHomeStatsRefresh(){
  const b=$('refreshHomeStats');if(!b)return;
  b.disabled=false;b.title="Refresh results from the cloud (normally uses saved results).";
- b.onclick=async()=>{const uid=requireSession(),generation=authGeneration;if(loadResultsCache(uid)&&!await confirmAction("Refresh results from the database? Use this if you attempted tests on another device."))return;if(state.user?.uid!==uid||authGeneration!==generation||state.screen!=="home")return;const inflight=fastReads.get(readScope("progress-results"));if(inflight?.pending)return;b.disabled=true;
+ b.onclick=async()=>{const uid=requireSession(),generation=authGeneration;if(loadResultsCache(uid,true)!==null&&!await confirmAction("Refresh results from the database? Use this if you attempted tests on another device."))return;if(state.user?.uid!==uid||authGeneration!==generation||state.screen!=="home")return;const inflight=fastReads.get(readScope("progress-results"));if(inflight?.pending)return;b.disabled=true;
  clearFastReads("progress-results","has-legacy");for(const key of [...fastReads.keys()])if(key.startsWith(readScope("latest:")))fastReads.delete(key);for(const key of [...loadedViews.keys()])if(key===uid+":results"||key.startsWith(uid+":start-result:"))loadedViews.delete(key);
  try{const rows=await memoRead("progress-results",()=>loadResults(uid),djCacheMs("progressMinutes"));if(state.user?.uid===uid&&authGeneration===generation){state.results=latestBySet([...rows,...state.results]);if(state.screen==="home")render();}}finally{if(b.isConnected)b.disabled=false;}
  };
@@ -6753,10 +6760,12 @@ document.addEventListener("click", event => {
   if (!button || event.defaultPrevented) return;
   event.preventDefault();
   if (!state.user) { navigate("login"); return; }
+  const mode=button.getAttribute("data-open-jft-guide")==="mocks"?"sample":"guide";
+  if(!djIsTestShown(mode))return;
   try { window.sessionStorage.setItem("dreamJapanGuideReturnUrl", location.href); } catch {}
   stopAudio();
   void djLogMaterial("guidebook","jft-basic");
-  location.assign(new URL("./guidebook/", location.href).href);
+  location.assign(new URL(button.getAttribute("data-open-jft-guide")==="mocks" ? "./guidebook/#mocks" : "./guidebook/", location.href).href);
 });
 
 

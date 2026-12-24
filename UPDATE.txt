@@ -1,4 +1,5 @@
-Dream Japan v6.7.23 — Remove Refresh additional sets
-Updated website files: index.html, script.js, sw.js (copy to repository root).
-The Refresh additional sets button and its click handler are removed from the shared December–January and October–November mock test list. The additional sets, cache-first catalog, question-bank reads and exam start remain unchanged.
-This is cumulative over v6.7.22; if updating from v6.7.21 or earlier also use the mock-test-defaults.json from the v6.7.22 ZIP (SAIFU spelling). Firebase Rules, CSS and indexes are unchanged. 30 local test suites passed; live deployment not performed.
+Dream Japan v6.7.27 — Guide Book pronunciation compatibility and prior updates
+Cumulative from verified live v6.7.23. Replace the four included website files at existing paths: index.html, script.js, sw.js, guidebook/index.html.
+Study pronunciation: all 777 original clickable Japanese audio texts preserved; AI Mock-style voice warmup, delayed loading, local Japanese voice priority, resume, play/stop, rapid-tap cancellation, visible active state, error/retry handling. Uses browser/device TTS; Japanese voice availability and actual iOS/Android/laptop playback are not guaranteed without device tests. No external audio service or API introduced.
+Prior improvements: Home progress cache-first with immediate official-set completion update; Sample Mock Test shortcut and separate admin Show/Hide; seven Listening Flags and improved TTS.
+34 main-app local suites plus seven Flag and 84 simulated Listening audio tests passed. Actual device playback and live deployment not verified. Firebase Rules, CSS file, question data and student data unchanged.
