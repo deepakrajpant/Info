@@ -1,6 +1,6 @@
 /* ============================================================
    Dream Japan — JFT Mock Test (3-file SPA)
-   v6.7.33 — Furigana render-only integration (v6.7.31 live baseline)
+   v6.7.36 — Distinguish offline from site connection errors
    ============================================================ */
 import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-app.js";
 import {
@@ -955,7 +955,7 @@ async function djLoadStartResult(uid,idx){
  djRememberStartResult(uid,idx,row);
  return latest([...(row?[row]:[]),...readLocalAttempts(uid)]);
 }
-async function loadResults(uid) {
+async function loadResults(uid, throwOnError=false) {
   try {
     const cloud = resultRows(await getDocsFromServer(collection(db,"users",uid,"latestResults")));
     if (state.user?.uid !== uid) return [];
@@ -971,6 +971,7 @@ async function loadResults(uid) {
     return merged;
   } catch (error) {
     console.warn("Could not refresh result history",error);
+    if(throwOnError)throw error;
     return latestBySet([...(loadResultsCache(uid,true)||[]),...readLocalAttempts(uid)]);
   }
 }
@@ -1203,6 +1204,15 @@ function djProgressStats(){
   const avg=results.length?Math.round(results.reduce((sum,r)=>sum+(Number(r.percentage)||0),0)/results.length*100)/100:null;
   return {results,attempts,best,avg};
 }
+// Repaint the three visible counters after a result save; uses only shared local state/cache.
+function djPaintHomeProgress(){
+ if(state.screen!=="home"||!state.user)return;
+ const {results,attempts,best}=djProgressStats();
+ const completed=$("djHomeSetsCompleted"),total=$("djHomeAttempts"),score=$("djHomeBest");
+ if(completed?.firstChild?.nodeType===3)completed.firstChild.nodeValue=String(results.length);
+ if(total)total.textContent=String(attempts);
+ if(score)score.textContent=best===null?"—":best+"%";
+}
 function renderHomeScreen() {
   const p = state.profile || {};
   const {results,attempts,best}=djProgressStats();
@@ -1212,7 +1222,7 @@ function renderHomeScreen() {
   return `<div class="home-shell dj-home-v2">${topbarHTML()}<main class="home-main">
     ${djOpenChromeRow()}
     <header class="home-intro dj-hero dj-unified-hero"><div class="dj-hero-top"><div class="dj-hero-copy"><p class="home-kicker">JFT-BASIC</p><h2>One Step Closer to Japan.</h2><p class="dj-hero-detail">Practice today. Pass with confidence.</p></div><span class="home-member ${hasAccess ? "is-premium" : ""}">${homeIcon(hasAccess ? "crown" : "book")}${state.isAdmin ? "Admin access" : active ? "Premium member" : "Student account"}</span></div>
-    <section class="home-quick-stats dj-hero-stats" aria-label="Your practice overview"><div><span class="home-stat-icon">${homeIcon("layers")}</span><p><strong>${results.length}<small> / ${ALL_SET_IDS.length}</small></strong><span>Sets Completed</span></p></div><div><span class="home-stat-icon">${homeIcon("book")}</span><p><strong>${attempts}</strong><span>Total Attempts</span></p></div><div><span class="home-stat-icon">${homeIcon("trophy")}</span><p><strong>${best === null ? "—" : best + "%"}</strong><span>Best Score</span></p></div><button type="button" class="home-stats-refresh" id="refreshHomeStats" aria-label="Refresh stats" title="Saved stats appear immediately. Refresh to check the cloud.">↻</button></section>
+    <section class="home-quick-stats dj-hero-stats" aria-label="Your practice overview"><div><span class="home-stat-icon">${homeIcon("layers")}</span><p><strong id="djHomeSetsCompleted">${results.length}<small> / ${ALL_SET_IDS.length}</small></strong><span>Sets Completed</span></p></div><div><span class="home-stat-icon">${homeIcon("book")}</span><p><strong id="djHomeAttempts">${attempts}</strong><span>Total Attempts</span></p></div><div><span class="home-stat-icon">${homeIcon("trophy")}</span><p><strong id="djHomeBest">${best === null ? "—" : best + "%"}</strong><span>Best Score</span></p></div><button type="button" class="home-stats-refresh" id="refreshHomeStats" aria-label="Refresh stats" title="Saved stats appear immediately. Refresh to check the cloud.">↻</button></section>
     </header>
     <section class="home-tests" aria-labelledby="homeTestsTitle"><div class="home-section-title"><div><p class="dj-section-kicker">PRACTICE LIBRARY</p><h3 id="homeTestsTitle">Choose your mock test</h3></div></div><div class="home-collections">
       ${djIsTestShown(DEC)?`<button type="button" class="home-series-button" id="upcomingMockButton"><span class="home-collection-icon">${homeIcon("calendar")}</span><span class="home-collection-copy"><strong>December – January Mock Test</strong><small>Latest official-pattern series</small></span><span class="home-collection-end">${seriesStatus(DEC)}<span class="home-collection-arrow">${homeIcon("arrow")}</span></span></button>`:""}
@@ -2648,6 +2658,7 @@ async function djSaveResultToDbCore(result) {
     if (saved?.attemptId === result.attemptId && loadResult()?.attemptId === result.attemptId) saveResult({...result,...saved,sections:result.sections});
     saveResultsCache(uid, state.results, true);
     if(saved)djRememberStartResult(uid,result.setIdx,saved);
+    djPaintHomeProgress();
     clearFastReads("progress-results",`latest:${result.setIdx}`,`leaderboard:${groupFor(result.setIdx)}`);
     loadedViews.delete(`${uid}:results`);
     loadedViews.delete(`${uid}:start-result:${result.setIdx}`);
@@ -4017,13 +4028,16 @@ function djAdminConfigTick(){
 }
 setInterval(djAdminConfigTick,60000);
 document.addEventListener("visibilitychange",()=>{if(!document.hidden)djAdminConfigTick();});
+let djProgressLoginPending=false,djProgressRefreshJob=null;
 function djLoadSharedProgress(uid){
  if(!state.user||state.user.uid!==uid||state.exam||state.practice||!["home","profile"].includes(state.screen))return;
- // This read-only summary is not an access decision. Cached results (including
- // a confirmed empty snapshot) remain usable until explicitly refreshed.
  const cached=loadResultsCache(uid,true);
- if(cached!==null){state.results=latestBySet([...cached,...state.results]);return Promise.resolve(cached);}
- return loadView("results",()=>memoRead("progress-results",()=>loadResults(uid),djCacheMs("progressMinutes")),rows=>{state.results=latestBySet([...rows,...state.results]);},djCacheMs("progressMinutes"));
+ if(cached!==null)state.results=latestBySet([...cached,...state.results]);
+ if(state.authoritativeProfile&&djProgressLoginPending){
+  djProgressLoginPending=false;
+  return djRefreshHomeProgress("login");
+ }
+ return Promise.resolve(cached);
 }
 function loadRouteData() {
   if(!djTestRouteShown(state.screen))return;
@@ -4040,7 +4054,7 @@ function loadRouteData() {
     },djCacheMs("progressMinutes"));
   }
   if(screen==="profile")void memoRead("support-config",readAppConfig,PUBLIC_CACHE_TTL).catch(console.warn);
-  if(!state.isAdmin&&(screen==="profile"||screen==="home"))void djLoadSharedProgress(uid);
+  if(screen==="profile"||screen==="home")void djLoadSharedProgress(uid);
   if (screen === "profile") {
     if(!djProfileLive(uid))void loadView("profile-refresh", freshProfile, () => {}, 60000);
   }
@@ -4205,6 +4219,8 @@ function djAuthoritativeListener(ref,onError=()=>{}){
 }
 let authGeneration = 0;let authHasResolved=false;
 async function handleAuthSession(user) {
+  const explicitLogin=!!user&&authHasResolved&&state.user?.uid!==user.uid;
+  djProgressLoginPending=false;djProgressRefreshJob=null;
   authHasResolved=true;const generation = ++authGeneration;djAdminPreviewSession=null;djAdminScopedMemory=null;
   securityStop();
   resetExperienceSession();
@@ -4278,6 +4294,7 @@ async function handleAuthSession(user) {
         []);
       return;
     }
+    djProgressLoginPending=explicitLogin||!!redirectTarget||loadResultsCache(user.uid,true)===null;
     if (!state.isAdmin && state.screen === "home" && cached && ["home","login","signup"].includes(screen) && !params.next) {
       if (screen !== "home") replaceNavigate("home");
       else render();
@@ -6046,7 +6063,7 @@ async function loadExperienceSession(retry=false){
   // Optional content is fetched on demand; security and agreement listeners remain live.
   s.optionalScreen=state.screen;void djRefreshOptionalExperience(s,true);
   const timer=setInterval(()=>{void djRefreshOptionalExperience(s);mountNotifications();mountHomeNotices();const b=$('blockRemaining');if(b){const seconds=Math.max(0,Math.ceil((securityCurrentUntil(state.profile)-Date.now())/1000));b.textContent=Math.floor(seconds/3600)+'h '+Math.floor(seconds%3600/60)+'m '+seconds%60+'s';}},1000);s.stops.push(()=>clearInterval(timer));
-  const rankingTimer=setInterval(()=>{if(document.hidden||state.exam||state.practice)return;if(state.screen==="leaderboard")loadRouteData();if(["home","profile"].includes(state.screen)&&state.user&&loadResultsCache(state.user.uid,true)===null)void djLoadSharedProgress(state.user.uid);},60000);s.stops.push(()=>clearInterval(rankingTimer));
+  const rankingTimer=setInterval(()=>{if(document.hidden||state.exam||state.practice)return;if(state.screen==="leaderboard")loadRouteData();},60000);s.stops.push(()=>clearInterval(rankingTimer));
   if(!state.exam&&!state.practice)render();
  }catch(e){ruleWatch.stop();if(experienceSession!==s)return;s.error=e.message;s.ready=false;render();}})();return s.pending;
 }
@@ -6764,14 +6781,73 @@ function enhancePolicyInputs(form){if(form.querySelector('.policy-tiers'))return
 function drawFriendlyRules(rows){const root=$('friendlyRuleList');root.innerHTML='';rows.forEach(r=>{const card=document.createElement('div');card.className='automation-rule';card._rule={...r};const select=(key,options)=>'<select class="input" data-rule-key="'+key+'">'+options.map(([v,t])=>'<option value="'+v+'" '+(r[key]===v?'selected':'')+'>'+t+'</option>').join('')+'</select>';card.innerHTML='<div class="rule-fields"><label>Watch for'+select('event',SPARK_EVENTS.map(e=>[e,{capture:'Three-finger / capture risk',copy:'Copy attempts',paste:'Paste attempts',menu:'Context menu',shortcut:'Protected shortcut',rapid:'Rapid question requests',imageSave:'Image-save signals',audioSave:'Audio-save signals',login:'Login events'}[e]||e]))+'</label><label>After this many events<input class="input" data-rule-key="threshold" type="number" min="1" max="10000" value="'+r.threshold+'"></label><label>Window (minutes)<input class="input" data-rule-key="windowMinutes" type="number" min="1" max="1440" value="'+r.windowMinutes+'"></label><label>Action'+select('action',[['warning','Show warning'],['temporary','Temporary block'],['permanent','Permanent block']])+'</label><label data-rule-minutes>Block minutes<input class="input" data-rule-key="minutes" type="number" min="1" max="525600" value="'+(r.minutes||60)+'"></label><label>Target UID or all<input class="input" data-rule-key="targetUid" value="'+esc(r.targetUid)+'"></label><label class="full-width">Message<textarea class="input" data-rule-key="message" maxlength="4000">'+esc(r.message)+'</textarea></label><label><input data-rule-key="enabled" type="checkbox" '+(r.enabled!==false?'checked':'')+'> Enabled</label><button type="button" class="btn btn-ghost" data-remove-rule>Remove condition</button></div>';const visibility=()=>card.querySelector('[data-rule-minutes]').hidden=card.querySelector('[data-rule-key=action]').value!=='temporary';card.querySelector('[data-rule-key=action]').onchange=visibility;card.querySelector('[data-remove-rule]').onclick=()=>{card.remove();$('addFriendlyRule').disabled=root.children.length>=5;};root.append(card);visibility();});$('addFriendlyRule').disabled=rows.length>=5;}
 function readFriendlyRules(){return [...$('friendlyRuleList').children].map(card=>{const r={...card._rule};for(const input of card.querySelectorAll('[data-rule-key]'))r[input.dataset.ruleKey]=input.type==='checkbox'?input.checked:input.type==='number'?Number(input.value):input.value.trim();return r;});}
 function syncPolicyEditors(form){if(form.elements.customRules.dataset.pending)throw Error('Click Apply JSON to form, or Use form values, before Save policy.');const rows=[...form.querySelectorAll('[data-tier]')];form.elements.captureThresholds.value=JSON.stringify(rows.map(row=>Number(row.querySelector('[data-count]').value)));form.elements.captureMinutes.value=JSON.stringify(rows.map(row=>Number(row.querySelector('[data-duration]').value)*Number(row.querySelector('[data-unit]').value)));form.elements.customRules.value=JSON.stringify(validateAutomationRules(readFriendlyRules()));}
-function bindHomeStatsRefresh(){
- const b=$('refreshHomeStats');if(!b)return;
- b.disabled=false;b.title="Refresh results from the cloud (normally uses saved results).";
- b.onclick=async()=>{const uid=requireSession(),generation=authGeneration;if(loadResultsCache(uid,true)!==null&&!await confirmAction("Refresh results from the database? Use this if you attempted tests on another device."))return;if(state.user?.uid!==uid||authGeneration!==generation||state.screen!=="home")return;const inflight=fastReads.get(readScope("progress-results"));if(inflight?.pending)return;b.disabled=true;
- clearFastReads("progress-results","has-legacy");for(const key of [...fastReads.keys()])if(key.startsWith(readScope("latest:")))fastReads.delete(key);for(const key of [...loadedViews.keys()])if(key===uid+":results"||key.startsWith(uid+":start-result:"))loadedViews.delete(key);
- try{const rows=await memoRead("progress-results",()=>loadResults(uid),djCacheMs("progressMinutes"));if(state.user?.uid===uid&&authGeneration===generation){state.results=latestBySet([...rows,...state.results]);if(state.screen==="home")render();}}finally{if(b.isConnected)b.disabled=false;}
- };
+// Home statistics: explicit login, refresh button, and a deliberate single-finger pull only.
+const DJ_HOME_PROGRESS_MIN_REFRESH_MS=60*60*1000;
+function djHomeProgressRefreshWait(uid,now=Date.now()){
+ const record=djResultsRecord(uid);
+ if(!record||!Array.isArray(record.results)||!Number.isFinite(record.ts)||record.ts<=0||record.ts>now)return 0;
+ return Math.max(0,DJ_HOME_PROGRESS_MIN_REFRESH_MS-(now-record.ts));
 }
+function djRefreshHomeProgress(reason="manual"){
+ const uid=state.user?.uid,generation=authGeneration;
+ if(!uid||!state.authoritativeProfile||state.exam||state.practice||!["home","profile"].includes(state.screen))return Promise.resolve(null);
+ if(reason!=="login"&&state.screen!=="home")return Promise.resolve(null);
+ if(djProgressRefreshJob?.uid===uid&&djProgressRefreshJob.generation===generation)return djProgressRefreshJob.promise;
+ const wait=djHomeProgressRefreshWait(uid);
+ if(wait>0){
+  if(reason!=="login")toast("Saved progress shown. Refresh available in "+Math.ceil(wait/60000)+" min.","warn");
+  return Promise.resolve(loadResultsCache(uid,true));
+ }
+ if(navigator.onLine===false){if(reason!=="login")toast("No internet connection. Saved progress retained.","warn");return Promise.resolve(null);}
+ const button=$("refreshHomeStats");if(button)button.disabled=true;
+ const inFlight=fastReads.get(readScope("progress-results"));
+ if(!inFlight?.pending)clearFastReads("progress-results","has-legacy");
+ for(const key of [...fastReads.keys()])if(key.startsWith(readScope("latest:")))fastReads.delete(key);
+ for(const key of [...loadedViews.keys()])if(key===uid+":results"||key.startsWith(uid+":start-result:"))loadedViews.delete(key);
+ const job={uid,generation,promise:null};
+ job.promise=(async()=>{
+  try{
+   const rows=await memoRead("progress-results",()=>loadResults(uid,true),djCacheMs("progressMinutes"));
+   if(state.user?.uid!==uid||authGeneration!==generation)return null;
+   state.results=latestBySet([...rows,...state.results]);
+   djPaintHomeProgress();
+   if(state.screen==="profile")render();
+   if(reason!=="login"&&state.screen==="home")toast("Progress updated.","ok");
+   return rows;
+  }catch(error){if(reason!=="login"&&state.user?.uid===uid&&authGeneration===generation&&state.screen==="home")toast("Could not refresh. Saved progress retained.","warn");return null;}
+  finally{if(djProgressRefreshJob===job)djProgressRefreshJob=null;const b=$("refreshHomeStats");if(b&&state.user?.uid===uid&&authGeneration===generation)b.disabled=false;}
+ })();
+ djProgressRefreshJob=job;return job.promise;
+}
+function bindHomeStatsRefresh(){
+ const b=$("refreshHomeStats");if(!b)return;
+ b.disabled=!!(djProgressRefreshJob&&djProgressRefreshJob.uid===state.user?.uid&&djProgressRefreshJob.generation===authGeneration);
+ b.title="Refresh progress from the cloud";
+ b.onclick=()=>void djRefreshHomeProgress("manual");
+}
+let djHomePull=null;
+function djHomePullAvailable(){
+ return state.screen==="home"&&!!state.user&&state.authoritativeProfile&&!state.exam&&!state.practice&&!document.querySelector(".overlay.show")&&window.scrollY<=2;
+}
+document.addEventListener("touchstart",e=>{
+ djHomePull=null;
+ if(!djHomePullAvailable()||e.touches.length!==1||e.target.closest("button,input,textarea,select,a"))return;
+ const t=e.touches[0];djHomePull={x:t.clientX,y:t.clientY,id:t.identifier};
+},{passive:true});
+document.addEventListener("touchmove",e=>{
+ const p=djHomePull;if(!p)return;
+ if(!djHomePullAvailable()||e.touches.length!==1){djHomePull=null;return;}
+ const t=e.touches[0],dy=t.clientY-p.y,dx=Math.abs(t.clientX-p.x);
+ if(t.identifier!==p.id||dy<-10||dx>35){djHomePull=null;return;}
+ if(dy>15&&dy>dx*1.5&&e.cancelable)e.preventDefault();
+},{passive:false});
+document.addEventListener("touchend",e=>{
+ const p=djHomePull;djHomePull=null;
+ if(!p||!djHomePullAvailable()||e.touches.length)return;
+ const t=[...e.changedTouches].find(x=>x.identifier===p.id);
+ if(t&&t.clientY-p.y>=80&&Math.abs(t.clientX-p.x)<35)void djRefreshHomeProgress("pull");
+},{passive:true});
+document.addEventListener("touchcancel",()=>{djHomePull=null;},{passive:true});
 
 const SECURITY_HISTORY_BATCH=10;
 function historySettings(form){const f=form.elements,scope=f.scope.value,uid=f.uid.value.trim(),kind=f.kind.value,cutoff=new Date(f.cutoff.value);if(!['all','individual'].includes(scope)||!['events','actions'].includes(kind)||scope==='individual'&&(!uid||uid.includes('/')||uid.length>128)||!Number.isFinite(cutoff.getTime())||cutoff.getTime()>Date.now()+1000)throw Error('Select a valid scope, Firebase UID and a past cutoff date.');return {scope,uid,kind,cutoff};}
