@@ -1,6 +1,6 @@
 /* ============================================================
    Dream Japan — JFT Mock Test (3-file SPA)
-   v6.7.31 — Restriction and blocked account screens
+   v6.7.33 — Furigana render-only integration (v6.7.31 live baseline)
    ============================================================ */
 import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-app.js";
 import {
@@ -1295,10 +1295,59 @@ function passageHTML(value){
   if(color && CSS.supports("color",color))node.style.color=color;
  }}clean(template.content);return template.innerHTML;
 }
-// Plain questions display exactly as before; explicitly formatted HTML is allow-list sanitized.
+const djFuriganaPattern=/((?:[0-9０-９]+[かカケヶヵ箇])?[おご]?[\p{Script=Han}々〆ヶ0-9０-９]+)([ \t]*(?:\r?\n[ \t]*)?)(・?[ \t]*)(?:\(([ぁ-ゖァ-ヺー \t]+)\)|（([ぁ-ゖァ-ヺー \t]+)）)/gu;
+function djConvertFuriganaText(text){
+ let count=0;
+ const out=String(text).replace(djFuriganaPattern,(all,raw,space,dot,read1,read2,offset,whole)=>{
+   let reading=(read1||read2).replace(/[ \t]/g,"");
+   let base=raw,prefix="";
+   // An explicit counter-only reading must cover only the counter, not the numeral.
+   const counterOnly={
+      "円":["えん"],"時":["じ"],"分":["ふん","ぷん"],"秒":["びょう"],
+      "日":["にち","ひ"],"月":["がつ","げつ","つき"],"年":["ねん","とし"],
+      "階":["かい","がい"],"枚":["まい"],"冊":["さつ"],"本":["ほん","ぼん","ぽん"],
+      "人":["にん","ひと"],"個":["こ"],"台":["だい"],"回":["かい"],"番":["ばん"],
+      "番線":["ばんせん"],"週間":["しゅうかん"],"週間分":["しゅうかんぶん"],
+      "月分":["げつぶん"],"日分":["にちぶん","ひぶん"],"歳":["さい"],
+      "万":["まん"],"千":["せん"],"百":["ひゃく","びゃく","ぴゃく"],
+      "時間":["じかん"],"ヶ月":["かげつ"],"か月":["かげつ"],"カ月":["かげつ"],
+      "種類":["しゅるい"],"倍":["ばい"],"度":["ど"],"点":["てん"]
+   };
+   const numeric=base.match(/^([0-9０-９]+)(.+)$/u);
+   if(numeric && counterOnly[numeric[2]]?.includes(reading)){
+      prefix=numeric[1];base=numeric[2];
+   }
+
+   // A numeric-only or kana-only label is not a kanji reading.
+   if(!/[\p{Script=Han}々〆ヶ]/u.test(base))return all;
+   if(/^[おご]/u.test(base)&&!reading.startsWith(base[0])){prefix=base[0];base=base.slice(1);}
+   count++;
+   return prefix+"<ruby>"+base+"<rt>"+reading+"</rt></ruby>"+(dot.includes("・")?"・":"");
+ });
+ return {value:out,count};
+}
+function djConvertFuriganaMarkup(value){
+ let depth=0,count=0;
+ const parts=String(value).split(/(<(?:!--[\s\S]*?--|(?:[^>"']|"[^"]*"|'[^']*')*)>)/g);
+ const result=parts.map(part=>{
+   if(part.startsWith("<")&&part.endsWith(">")){
+     if(/^<ruby(?:\s|>)/i.test(part))depth++;
+     if(/^<\/ruby\s*>/i.test(part))depth=Math.max(0,depth-1);
+     return part;
+   }
+   if(depth)return part;
+   const c=djConvertFuriganaText(part);count+=c.count;return c.value;
+ }).join("");
+ return {value:result,count};
+}
+
+// Presentation only. Do not mutate stored questions, results, audio, cache or import data.
+function djFuriganaPlain(value){return djConvertFuriganaMarkup(esc(value)).value;}
+function djFuriganaPassage(value){return djConvertFuriganaMarkup(passageHTML(value)).value;}
+// Preserve the existing HTML allow-list; render Furigana only in the question display.
 function questionHTML(value){
  const text=String(value??"");
- return /<\/?[a-z][^>]*>/i.test(text)?passageHTML(text):esc(text);
+ return /<\/?[a-z][^>]*>/i.test(text)?djFuriganaPassage(text):djFuriganaPlain(text);
 }
 function questionActions(){const sourceExam=state.practice||state.exam;if(sourceExam?.sections[sourceExam.si]?.questions[sourceExam.qi]?.extraBankId)return `<div class="question-actions"><button type="button" class="question-tool" data-report>⚑ Report</button></div>`;if(state.exam?.set?.idx>12)return `<div class="question-actions"><button type="button" class="question-tool" data-report>⚑ Report</button></div>`;return `<div class="question-actions"><button type="button" class="question-tool" data-report>⚑ Report</button><button type="button" class="question-tool" data-bookmark="current">Bookmark</button></div>`;}
 function showPreparing(title,detail){modal(title,`<div class="preparing-panel" role="status" aria-live="polite"><div class="prep-orbit"><span><img class="app-brand-image" src="./icons/icon-512.png" alt="Dream Japan"></span></div><p>${esc(detail)}</p><div class="prep-track"><i></i></div><small>Please wait a moment</small></div>`,[]);}
@@ -1393,7 +1442,7 @@ function renderExam() {
   const optsHTML = q.o.slice(0, q.o[3] ? 4 : 3).map((t, i) => `
     <button class="opt ${q.sel === i ? "sel" : ""}" data-opt="${i}" aria-pressed="${q.sel===i}">
       <div class="opt-ltr">${"ABCD"[i]}</div>
-      <div class="opt-tx">${esc(t)}</div>
+      <div class="opt-tx">${djFuriganaPlain(t)}</div>
     </button>`).join("");
 
   return `<div class="exam-bar"><div class="exam-bar-inner">
@@ -1420,7 +1469,7 @@ function renderExam() {
         <span class="q-tag">${esc(sec.short)}</span>
       </div>
       <div class="q-text">${questionHTML(q.q)}</div>
-      ${q.p ? `<div class="passage">${passageHTML(q.p)}</div>` : ""}
+      ${q.p ? `<div class="passage">${djFuriganaPassage(q.p)}</div>` : ""}
       ${mediaHTML}
       <div class="opts" id="opts">${optsHTML}</div>${questionActions()}
     </div>
@@ -1535,7 +1584,7 @@ function renderReview() {
         ${items.map(it => `
           <div class="card q-card mb-1" data-dj-set="${Number(r.setIdx)}" data-dj-question="${esc(SECTIONS.find(section=>section.short===s.short)?.key || "")}:${Number(it.idx)+1}" style="border-left:4px solid ${it.yourAns === it.correctAns ? "var(--green)" : "var(--red)"}">
             <div style="font-size:11px;font-weight:800;color:var(--muted);margin-bottom:6px">Q${it.idx + 1}${it.yourAns == null ? " · not answered" : ""}</div>
-            <div class="q-text">${questionHTML(it.q)}</div>${it.p ? `<div class="passage">${passageHTML(it.p)}</div>` : ""}
+            <div class="q-text">${questionHTML(it.q)}</div>${it.p ? `<div class="passage">${djFuriganaPassage(it.p)}</div>` : ""}
             ${it.img ? `<img src="${esc(it.img)}" loading="lazy" style="width:100%;border-radius:10px;margin-bottom:8px" onerror="this.style.display='none'">` : ""}
             ${it.au && !it.au.startsWith("tts:") ? nativeAudioMarkup(it.au) : ""}
             
@@ -1544,9 +1593,9 @@ function renderReview() {
               const isC = i === it.correctAns, isY = i === it.yourAns;
               const style = isC ? "background:#d1fae5;border-color:var(--green)" : (isY && !isC ? "background:#fee2e2;border-color:var(--red)" : "");
               return `<div style="padding:9px 11px;border:1px solid var(--border);border-radius:9px;margin-top:6px;font-size:12.5px;${style}">
-                ${"ABCD"[i]}. ${esc(txt)} ${isC ? " Correct" : ""} ${isY && !isC ? " Your answer" : ""}</div>`;
+                ${"ABCD"[i]}. ${djFuriganaPlain(txt)} ${isC ? " Correct" : ""} ${isY && !isC ? " Your answer" : ""}</div>`;
             }).join("")}
-            ${it.explanation ? `<p class="muted small mt-2">${esc(it.explanation)}</p>` : ""}
+            ${it.explanation ? `<p class="muted small mt-2">${djFuriganaPlain(it.explanation)}</p>` : ""}
           </div>`).join("")}`;
     }).join("")}
   </div>`;
@@ -1661,7 +1710,7 @@ function renderBookmarks() {
         </div>
         <div style="font-size:13.5px;line-height:1.5;margin-bottom:8px">${questionHTML(q.q)}</div>${previewMedia(q)}
         ${q.o.map((t, oi) => t ? `<div style="padding:7px 10px;font-size:12px;color:var(--muted);border-radius:6px;margin-top:4px;${oi === q.a ? "background:#d1fae5;color:#047857;font-weight:700" : ""}">
-          ${"ABCD"[oi]}. ${esc(t)} ${oi === q.a ? "" : ""}</div>` : "").join("")}
+          ${"ABCD"[oi]}. ${djFuriganaPlain(t)} ${oi === q.a ? "" : ""}</div>` : "").join("")}
       </div>`;
     }).join("")}
   </div>`;
@@ -2868,7 +2917,7 @@ function renderPracticeScreen() {
   const optsHTML = q.o.slice(0, q.o[3] ? 4 : 3).map((t, i) => `
     <button class="opt ${q.sel === i ? "sel" : ""}" data-popt="${i}" aria-pressed="${q.sel===i}">
       <div class="opt-ltr">${"ABCD"[i]}</div>
-      <div class="opt-tx">${esc(t)}</div>
+      <div class="opt-tx">${djFuriganaPlain(t)}</div>
     </button>`).join("");
   const isLast = pr.qi === sec.questions.length - 1;
   root.innerHTML = `
@@ -2890,7 +2939,7 @@ function renderPracticeScreen() {
           <span class="q-tag">${esc(sec.short)}</span>
         </div>
         <div class="q-text">${questionHTML(q.q)}</div>
-        ${q.p ? `<div class="passage">${passageHTML(q.p)}</div>` : ""}
+        ${q.p ? `<div class="passage">${djFuriganaPassage(q.p)}</div>` : ""}
         ${mediaHTML}
         <div class="opts">${optsHTML}</div>${questionActions()}
       </div>
@@ -4530,7 +4579,7 @@ async function openPayment(planId){
  }}]);
  $("copyEsewa").onclick=()=>copyText(appConfig.esewaNumber||"");$("copyEmail").onclick=()=>copyText(email);
 }
-function questionPreview(row){const q=buildSets([row])[row.set-1]?.sections.find(s=>s.key===row.section)?.questions[0];if(!q)return "Invalid question";return `<article class="q-card"><p class="muted">Set ${setNumber(row.set)} · ${esc(row.section)}</p><div class="q-text">${questionHTML(q.q)}</div>${q.p?`<div class="passage">${passageHTML(q.p)}</div>`:""}${previewMedia(q)}<div class="opts">${q.o.map((v,i)=>v?`<div class="opt ${i===q.a?"sel":""}"><div class="opt-ltr">${"ABCD"[i]}</div><div class="opt-tx">${esc(v)}</div></div>`:"").join("")}</div><p class="muted small">Admin answer: ${esc(row.answer)}</p>${q.explanation ? `<p class="small">${esc(q.explanation)}</p>` : ""}</article>`;}
+function questionPreview(row){const q=buildSets([row])[row.set-1]?.sections.find(s=>s.key===row.section)?.questions[0];if(!q)return "Invalid question";return `<article class="q-card"><p class="muted">Set ${setNumber(row.set)} · ${esc(row.section)}</p><div class="q-text">${questionHTML(q.q)}</div>${q.p?`<div class="passage">${djFuriganaPassage(q.p)}</div>`:""}${previewMedia(q)}<div class="opts">${q.o.map((v,i)=>v?`<div class="opt ${i===q.a?"sel":""}"><div class="opt-ltr">${"ABCD"[i]}</div><div class="opt-tx">${djFuriganaPlain(v)}</div></div>`:"").join("")}</div><p class="muted small">Admin answer: ${esc(row.answer)}</p>${q.explanation ? `<p class="small">${djFuriganaPlain(q.explanation)}</p>` : ""}</article>`;}
 function previewSet(){const rows=state._visibleQs||[];if(!rows.length)return toast("No questions to preview","warn");modal("Set preview",rows.map(questionPreview).join(""));bindMedia();}
 const MAX_BANK_BYTES = 700000;
 

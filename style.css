@@ -1430,3 +1430,17 @@ body:has(#installBanner) .dj-free-whatsapp{bottom:calc(216px + env(safe-area-ins
 .dj-restriction-timer strong#blockRemaining{display:block;font-size:24px;color:#6245b1;font-weight:850;line-height:1.3;margin:2px 0;font-variant-numeric:tabular-nums}
 .dj-restriction-card .dj-agreement-rules{margin-bottom:0}
 .dj-restriction-block-note{margin:7px 0 11px;color:#6b4760;font-size:12px;line-height:1.45;text-align:center}
+
+/* Dream Japan: show existing kana annotations above their kanji. */
+.q-card ruby,.dj-question-html-preview ruby{ruby-position:over;white-space:nowrap}
+.q-card rt,.dj-question-html-preview rt{font-size:.56em;font-weight:600;line-height:1.15;color:#184b9d;text-align:center}
+.q-card .q-text,.q-card .passage,.q-card .opt-tx{line-height:1.85}
+.q-card .passage{background:linear-gradient(135deg,#f0f8ff,#eaf5ff 60%,#eefbf8);color:#15263c;border:1px solid #cce6f4;border-left:4px solid #526ad6;border-radius:14px;padding:12px 14px}
+.q-card .opt.sel{background:#eeeaff;border-color:#6844cb;box-shadow:inset 0 0 0 1px #6844cb}
+.q-card .opt.sel .opt-ltr{background:#6844cb;color:#fff}
+.q-card .opt.sel .opt-tx{color:#5140ad}
+
+/* Font refinement: main exam text +1px, ruby scales +0.56px. */
+.q-card .q-text{font-size:19px}
+.q-card .passage,.q-card .opt-tx{font-size:15.5px}
+@media(max-width:560px){.q-card .q-text{font-size:17px}}
